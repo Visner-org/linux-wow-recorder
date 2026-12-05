@@ -1,6 +1,6 @@
 pkgbase = linux-wow-recorder
 	pkgdesc = Records World of Warcraft sessions and cuts one clip per dungeon run
-	pkgver = 1.3.10
+	pkgver = 1.3.12
 	pkgrel = 1
 	url = https://github.com/Visner-org/linux-wow-recorder
 	arch = any
@@ -18,7 +18,7 @@ pkgbase = linux-wow-recorder
 	depends = systemd
 	depends = hicolor-icon-theme
 	optdepends = xorg-xprop: opens the screen-share dialog once WoW's window is up
-	source = linux-wow-recorder-1.3.10.tar.gz::https://github.com/Visner-org/linux-wow-recorder/archive/refs/tags/1.3.10.tar.gz
-	sha256sums = de1123fa76187cbb96415a0d0248a444551f4a8eeb5a70a4dda36152b5390cf4
+	source = linux-wow-recorder-1.3.12.tar.gz::https://github.com/Visner-org/linux-wow-recorder/archive/refs/tags/1.3.12.tar.gz
+	sha256sums = 6523868ebf89ae01cacc549b296d468358a76dba8f9032e935680ea645ad272c
 
 pkgname = linux-wow-recorder

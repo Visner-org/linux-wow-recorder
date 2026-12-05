@@ -13,7 +13,7 @@ optdepends=("xorg-xprop: opens the screen-share dialog once WoW's window is up")
 makedepends=('python-build' 'python-installer' 'python-hatchling')
 checkdepends=('python-pytest')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/$pkgver.tar.gz")
-sha256sums=('de1123fa76187cbb96415a0d0248a444551f4a8eeb5a70a4dda36152b5390cf4')
+sha256sums=('6523868ebf89ae01cacc549b296d468358a76dba8f9032e935680ea645ad272c')
 
 build() {
   cd "$pkgname-$pkgver"
