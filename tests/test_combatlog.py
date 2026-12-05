@@ -894,3 +894,14 @@ def test_log_names_that_arent_dates_are_skipped(tmp_path):
     assert log_opened(bad) is None
     assert combat_logs_between(tmp_path, 0, 2e9) == []
     assert _hit(0.0, "SWING_DAMAGE", []) is None
+
+
+def test_unknown_area_is_renamed_when_the_real_name_follows():
+    # WoW Forever starts its log in "UNKNOWN AREA" and names the instance 2 s later (12-04).
+    runs = find_runs([
+        zone(0, 2999, "UNKNOWN AREA", 1),
+        zone(2, 2999, "Ruins of Lordaeron", 1),
+        boss(100),
+        zone(900, 0, "Undercity", 0),
+    ])
+    assert [r.name for r in runs] == ["Ruins of Lordaeron"]

@@ -19,7 +19,8 @@ log = logging.getLogger(__name__)
 
 # ZONE_CHANGE difficulty IDs of dungeons run without a keystone. Keystone runs (8) are found
 # from CHALLENGE_MODE_START/END instead.
-DUNGEON_DIFFICULTIES = {1: "Normal", 2: "Heroic", 23: "Mythic", 24: "Timewalking", 205: "Follower"}
+DUNGEON_DIFFICULTIES = {1: "Normal", 2: "Heroic", 23: "Mythic", 24: "Timewalking", 205: "Follower",
+                       240: "Talebound"}
 # Raid difficulty IDs (ENCOUNTER_START's and ZONE_CHANGE's). Each boss pull in one is a run.
 RAID_DIFFICULTIES = {14: "Normal", 15: "Heroic", 16: "Mythic", 17: "LFR", 33: "Timewalking",
                      3: "10 Normal", 4: "25 Normal", 5: "10 Heroic", 6: "25 Heroic",
@@ -423,6 +424,12 @@ class _RunFinder:
         # A dungeon is often entered at difficulty 0 and set a moment later in a second
         # ZONE_CHANGE for the same instance: that one is the real arrival.
         if inst == self.instance and not (was == 0 and diff):
+            # WoW Forever logs "UNKNOWN AREA" first and the real name a moment later.
+            if self.zone_name == "UNKNOWN AREA" and name != self.zone_name:
+                self.zone_name = name
+                for open_run in (self.key, self.visit):
+                    if open_run and open_run.name == "UNKNOWN AREA":
+                        open_run.name = name
             return
         self.instance, self.zone_name = inst, name
         if self.pull:
@@ -531,6 +538,9 @@ class _RunFinder:
                          if e.encounter_id == encounter_id and e.end is None), None)
             if pull:
                 pull.end, pull.killed = t, f[4] == "1"
+                if not pull.killed and t - pull.start < 1:
+                    r.encounters.remove(pull)   # Talebound logs a START/END pair 21 ms apart
+                    continue
                 if pull.killed and r.challenge:
                     pull.forces = forces.percent(r.challenge, r.forces)
 

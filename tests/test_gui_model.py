@@ -533,9 +533,11 @@ def test_each_clip_is_listed_in_one_view_only():
     key = info({"dungeon": "Ara-Kara", "result": "completed", "label": "+12 Timed"})
     pull = info({"kind": "raid", "dungeon": "Vexie", "raid": "Undermine", "result": "kill"})
     moment = info({"kind": "moment", "dungeon": "Death", "label": "Mulgore", "result": "moment"})
-    views = (model.KEYS, model.RAIDS, model.MOMENTS)   # Full sessions loads its own list
-    assert [[model.in_mode(c, v) for v in views] for c in (key, pull, moment)] == [
-        [True, False, False], [False, True, False], [False, False, True]]
+    tale = info({"dungeon": "Darkhaven", "result": "talebound", "label": "Talebound"})
+    views = (model.KEYS, model.RAIDS, model.MOMENTS, model.TALES)   # Full sessions loads its own list
+    assert [[model.in_mode(c, v) for v in views] for c in (key, pull, moment, tale)] == [
+        [True, False, False, False], [False, True, False, False],
+        [False, False, True, False], [False, False, False, True]]
     assert moment.result_text == "Mulgore" and moment.deaths is None
 
 

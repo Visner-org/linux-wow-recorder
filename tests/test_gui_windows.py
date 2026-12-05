@@ -1005,7 +1005,7 @@ def test_settings_can_hide_parts_of_the_clips_window(qtbot, cfg, fake_recorder, 
     w = settings.SettingsWindow()
     qtbot.addWidget(w)
     qtbot.waitUntil(lambda: w.save_button.text() == "Save", timeout=3000)
-    for key in ("full_sessions", "youtube", "raids", "moments", "hide_chat"):
+    for key in ("full_sessions", "youtube", "raids", "tales", "moments", "hide_chat"):
         w.window_parts[key].setChecked(False)
     qtbot.waitUntil(lambda: not w.check_timer.isActive(), timeout=2000)
     assert w.save_button.text() == "Save"   # the desktop app's: no restart

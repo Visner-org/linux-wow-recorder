@@ -62,6 +62,10 @@ if [ "$1" -eq 0 ]; then
 fi
 
 %changelog
+* Fri Dec 04 2026 Linux WoW Recorder - 1.3.12-1
+- Talebound tales are cut as clips, with their own button in the clips window
+- WoW Forever runs are named for the dungeon, not "UNKNOWN AREA"
+
 * Fri Nov 27 2026 Linux WoW Recorder - 1.3.10-1
 - Finds keys that were missed when WoW set the dungeon's difficulty late
 - Settings keeps a sound setup edited in the config file

@@ -137,6 +137,8 @@ next time.
   `DUNGEON_DIFFICULTIES` opens a visit. Leaving it, then being somewhere else for 10 minutes,
   closes it. Coming back (after a release or a disconnect) continues it. A visit counts only if
   a boss was pulled, and isn't used when a key ran in it.
+  Talebound's tales (difficulty 240) work the same way. Its first tale, Red Hollow, logs no
+  encounters, so it gets no clip.
 - **Inside a run**, counted only while the player is in its instance:
   - `ENCOUNTER_START`/`END`: boss pulls, kills and wipes. An END closes the open pull with its
     encounter ID (the first field), not its name.

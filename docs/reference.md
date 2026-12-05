@@ -127,6 +127,7 @@ Clips window); `false` hides it.
 | Key | Default | |
 |---|---|---|
 | `raids` | `true` | the Raids view (raid boss pull clips) |
+| `tales` | `true` | the Talebound view (Talebound tale clips) |
 | `full_sessions` | `true` | the Full sessions view (the whole recordings) |
 | `hide_chat` | `true` | the Hide chat button |
 | `highlights` | `true` | the Highlight button (save part of a clip) |

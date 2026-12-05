@@ -712,6 +712,7 @@ class ClipBrowser(QWidget):
         self.mode_buttons = {}
         for mode, text, tip in ((model.KEYS, "Keystones", "A clip for each dungeon run"),
                                 (model.RAIDS, "Raids", "A clip for each raid boss pull"),
+                                (model.TALES, "Talebound", "A clip for each Talebound tale"),
                                 (model.MOMENTS, "Moments",
                                  "Deaths, level-ups and elite kills outside dungeons"),
                                 (model.SESSIONS, "Full sessions",
@@ -1129,7 +1130,7 @@ class ClipBrowser(QWidget):
         self.list_stack.setCurrentIndex(view)
         self.show_view_button()
         mode = self.settings.value("mode")
-        self.mode = mode if mode in (model.RAIDS, model.SESSIONS, model.MOMENTS) else model.KEYS
+        self.mode = mode if mode in (model.RAIDS, model.SESSIONS, model.MOMENTS, model.TALES) else model.KEYS
         self.mode_buttons[self.mode].setChecked(True)
         self.show_mode()
         self.reload()
@@ -1379,13 +1380,15 @@ class ClipBrowser(QWidget):
     def show_parts(self):
         """The views Settings > Clips window has on; Keystones alone needs no button."""
         raids, sessions = self.part_on("raids"), self.part_on("full_sessions")
-        moments = self.part_on("moments")
+        moments, tales = self.part_on("moments"), self.part_on("tales")
         self.mode_buttons[model.RAIDS].setVisible(raids)
+        self.mode_buttons[model.TALES].setVisible(tales)
         self.mode_buttons[model.SESSIONS].setVisible(sessions)
         self.mode_buttons[model.MOMENTS].setVisible(moments)
-        self.mode_buttons[model.KEYS].setVisible(raids or sessions or moments)
+        self.mode_buttons[model.KEYS].setVisible(raids or sessions or moments or tales)
         if ((self.mode == model.RAIDS and not raids) or (self.mode == model.SESSIONS and not sessions)
-                or (self.mode == model.MOMENTS and not moments)):
+                or (self.mode == model.MOMENTS and not moments)
+                or (self.mode == model.TALES and not tales)):
             self.mode = model.KEYS
             self.mode_buttons[model.KEYS].setChecked(True)
             self.current = None
@@ -1393,7 +1396,7 @@ class ClipBrowser(QWidget):
 
     def fill_list(self, *_args, select=None):
         select = str(select or (self.current.path if self.current else "")) or None
-        key = "all" if self.mode in (model.SESSIONS, model.MOMENTS) else self.filter_key
+        key = "all" if self.mode in (model.SESSIONS, model.MOMENTS, model.TALES) else self.filter_key
         shown = [c for c in self.clips if model.in_mode(c, self.mode)
                  and model.matches(c, key, self.search.text().strip())]
 
@@ -1501,10 +1504,11 @@ class ClipBrowser(QWidget):
         if self.filter_key not in self.filters():   # Kills isn't Completed: back to All
             self.filter_key = "all"
         moments = self.mode == model.MOMENTS
-        self.filter_button.setVisible(not sessions and not moments)   # results are per run
+        self.filter_button.setVisible(not sessions and not moments and self.mode != model.TALES)   # results are per run
         self.show_filter_button()
         self.search.setPlaceholderText("Search bosses and raids" if raids else
                                        "Search moments and zones" if moments else
+                                       "Search tales" if self.mode == model.TALES else
                                        "Search dungeons")
         self.tree.setHeaderLabels(SESSION_COLUMNS if sessions else RAID_COLUMNS if raids
                                   else COLUMNS)
@@ -1571,6 +1575,8 @@ class ClipBrowser(QWidget):
                 empty = "Pick a full session from the list." if sessions else "Pick a clip from the list."
             elif raids:
                 empty = "Raid boss clips show up here after your first boss pull."
+            elif self.mode == model.TALES:
+                empty = "Talebound tale clips show up here after your first tale."
             elif self.mode == model.MOMENTS:
                 empty = "Deaths, level-ups and elite kills show up here once WoW closes."
             elif sessions:
@@ -1581,7 +1587,7 @@ class ClipBrowser(QWidget):
                 empty = "Clips show up here after your first dungeon run."
             self.no_video.setText(empty)
             self.video_stack.setCurrentWidget(self.no_video)
-            what = "full sessions" if sessions else "raid clips" if raids else "clips"
+            what = "full sessions" if sessions else "raid clips" if raids else "tale clips" if self.mode == model.TALES else "clips"
             listed = any(model.in_mode(c, self.mode) for c in self.clips)
             self.title.setText(f"No {what} yet" if not listed else f"No {what} match")
             self.result_chip.setText("")

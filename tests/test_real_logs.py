@@ -80,3 +80,11 @@ def test_the_enemies_casts_in_a_key():
                                                              ("Mending Void", 5)]
     assert {c.kicker for c in kicks} == {f"Player{i}-Realm-US" for i in range(1, 6)}
     assert len({c.mob for c in casts}) == 29 and max(c.cast or 0 for c in casts) < 10
+
+
+def test_talebound_run():
+    # Talebound (12.1.7): the Darkhaven tale is difficulty 240 and logs ENCOUNTER_START/END. A
+    # START/END pair 21 ms apart is dropped. Red Hollow (difficulty 0, no encounters) isn't a run.
+    runs = runs_in("WoWCombatLog-120326_141840.txt")
+    assert [(r.name, r.label, r.result, [e.killed for e in r.encounters]) for r in runs] == [
+        ("Darkhaven", "Talebound", "talebound", [False, True])]

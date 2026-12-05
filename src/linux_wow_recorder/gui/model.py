@@ -221,7 +221,7 @@ FILTERS = {"all": "All", "completed": "Completed", "abandoned": "Abandoned"}
 RAID_FILTERS = {"all": "All", "kill": "Kills", "wipe": "Wipes"}   # as many buttons as FILTERS
 # What the clip browser lists: a clip per dungeon run, a clip per raid boss pull, or the full
 # recordings they were cut from.
-KEYS, RAIDS, SESSIONS, MOMENTS = "keys", "raids", "sessions", "moments"
+KEYS, RAIDS, SESSIONS, MOMENTS, TALES = "keys", "raids", "sessions", "moments", "tales"
 
 
 @dataclass
@@ -266,6 +266,11 @@ class ClipInfo:
     def is_raid(self) -> bool:
         """A raid boss pull's clip; its dungeon is the boss."""
         return self.details.get("kind") == "raid"
+
+    @property
+    def is_tale(self) -> bool:
+        """A Talebound visit's clip (a tale, not a keystone or a raid)."""
+        return self.result == "talebound" and not self.is_raid and not self.is_moment
 
     @property
     def is_moment(self) -> bool:
@@ -437,12 +442,14 @@ def _read(read_sidecar, path: Path) -> dict:
 
 def in_mode(clip: ClipInfo, mode: str) -> bool:
     """Whether the clip browser lists the clip in mode: raid pulls under Raids, deaths,
-    level-ups and elite kills under Moments, dungeon runs under Keystones, highlights of full
+    level-ups and elite kills under Moments, Talebound visits under Talebound, dungeon runs under Keystones, highlights of full
     sessions with the sessions."""
     if mode == SESSIONS or clip.from_session:
         return mode == SESSIONS
     if clip.is_moment:
         return mode == MOMENTS
+    if clip.is_tale:
+        return mode == TALES
     return mode == (RAIDS if clip.is_raid else KEYS)
 
 

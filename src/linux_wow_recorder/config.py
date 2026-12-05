@@ -47,6 +47,7 @@ MOMENTS = {
 # [clips_window]: what the clips window shows, each on by default. key -> what Settings calls it.
 CLIPS_WINDOW = {
     "raids": "Raids view",
+    "tales": "Talebound view",
     "full_sessions": "Full sessions view",
     "moments": "Moments view (deaths, level-ups, elite kills)",
     "hide_chat": "Hide chat button",
