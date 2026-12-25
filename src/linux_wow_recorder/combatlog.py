@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import forces, keytimers
+from .addon import MARK, Note
 
 log = logging.getLogger(__name__)
 
@@ -167,10 +168,10 @@ def parse_log_time(stamp: str, now: float | None = None) -> float | None:
     mo, d, y, h, mi, s, ms, off = m.groups()
     try:
         tz = datetime.timezone(datetime.timedelta(hours=float(off))) if off else None
-        now_dt = datetime.datetime.fromtimestamp(time.time() if now is None else now, tz)
+        now_dt = None if y else datetime.datetime.fromtimestamp(time.time() if now is None else now, tz)
         dt = datetime.datetime(int(y) if y else now_dt.year, int(mo), int(d), int(h), int(mi),
                                int(s), int(ms.ljust(6, "0")[:6]), tzinfo=tz)
-        if not y and dt > now_dt + datetime.timedelta(days=1):
+        if now_dt and dt > now_dt + datetime.timedelta(days=1):
             dt = dt.replace(year=dt.year - 1)   # a log from December read in January
     except ValueError:   # Feb 29 in the wrong year, an offset no time zone has, or garbage
         return None
@@ -284,22 +285,27 @@ def _grep_events(logs: list[Path], pattern: str, wanted: Callable[[str], bool] |
                  ) -> Iterator[tuple[float, str, list[str]]]:
     """(time, event, fields) of the lines grep -E finds with pattern (and wanted lets through,
     given the line after its time, and when, given its time: the CSV parsing is the slow
-    part)."""
+    part). Read a line at a time: a raid night's log has hundreds of MB of them."""
     for f in logs:
-        result = subprocess.run(["grep", "-aE", "-e", pattern, str(f)],
-                                capture_output=True, timeout=300)
-        if result.returncode > 1:   # 1 is "no lines matched"
-            log.warning(f"Couldn't read {f}: {result.stderr.decode(errors='replace').strip()}")
-        for line in result.stdout.decode(errors="replace").splitlines():
-            stamp, _, payload = line.partition("  ")
-            if wanted and not wanted(payload):
-                continue
-            t = parse_log_time(stamp)
-            if t is None or (when and not when(t)):
-                continue
-            fields = next(csv.reader([payload]), None)
-            if fields:
-                yield t, fields[0], fields[1:]
+        with subprocess.Popen(["grep", "-aE", "-e", pattern, str(f)], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as grep:
+            try:
+                for raw in grep.stdout:
+                    line = raw.decode(errors="replace").rstrip("\r\n")
+                    stamp, _, payload = line.partition("  ")
+                    if wanted and not wanted(payload):
+                        continue
+                    t = parse_log_time(stamp)
+                    if t is None or (when and not when(t)):
+                        continue
+                    fields = next(csv.reader([payload]), None)
+                    if fields:
+                        yield t, fields[0], fields[1:]
+                error = grep.stderr.read()
+                if grep.wait() > 1:   # 1 is "no lines matched"
+                    log.warning(f"Couldn't read {f}: {error.decode(errors='replace').strip()}")
+            finally:
+                grep.kill()   # when the caller stops early; nothing once it has ended
 
 
 @dataclass
@@ -312,6 +318,8 @@ class _OpenRun:
     challenge: int | None = None   # a key's challengeModeID: which dungeon's keystone
     difficulty: str = ""         # a visit's: "Heroic", ...
     left_at: float | None = None   # when the player left the instance; None while inside
+    prev_left_at: float | None = None   # before re-entering: where a fast-reset split ends
+    reentered_at: float | None = None   # when the player came back in, for a fast-reset split
     keyed: bool = False          # a visit a key was started in: the key's run is used instead
     inferred: bool = False       # a key whose START may not be in the log (zone_change)
     log_late: int | None = None  # Run.log_late
@@ -421,15 +429,23 @@ class _RunFinder:
         inst, name, diff = int(f[0]), f[1], int(f[2])
         was = self.difficulty
         self.difficulty = diff
+        # Check the 10-minute timeout before the same-instance early return: open-world zone
+        # changes on the same continent share an instance ID, and re-entering the same dungeon
+        # after >10 minutes starts a new visit.
+        if self.visit and self.visit.left_at is not None and t - self.visit.left_at > 600:
+            self.close_visit()
         # A dungeon is often entered at difficulty 0 and set a moment later in a second
         # ZONE_CHANGE for the same instance: that one is the real arrival.
         if inst == self.instance and not (was == 0 and diff):
-            # WoW Forever logs "UNKNOWN AREA" first and the real name a moment later.
-            if self.zone_name == "UNKNOWN AREA" and name != self.zone_name:
-                self.zone_name = name
-                for open_run in (self.key, self.visit):
-                    if open_run and open_run.name == "UNKNOWN AREA":
-                        open_run.name = name
+            # WoW Forever logs "UNKNOWN AREA" first and the real name a moment later; in the open
+            # world (diff 0), zones on the same continent share an instance ID.
+            if name != "UNKNOWN AREA":
+                if self.zone_name in ("UNKNOWN AREA", "Dungeon"):
+                    for open_run in (self.key, self.visit):
+                        if open_run and open_run.name in ("UNKNOWN AREA", "Dungeon"):
+                            open_run.name = name
+                if diff == 0 or self.zone_name in ("UNKNOWN AREA", "Dungeon"):
+                    self.zone_name = name
             return
         self.instance, self.zone_name = inst, name
         if self.pull:
@@ -449,7 +465,9 @@ class _RunFinder:
         if self.visit:
             if inst == self.visit.instance and DUNGEON_DIFFICULTIES.get(diff, self.visit.difficulty) \
                     == self.visit.difficulty:
-                self.visit.left_at = None   # back in after a release or a disconnect
+                if self.visit.left_at is not None:
+                    self.visit.prev_left_at, self.visit.reentered_at = self.visit.left_at, t
+                    self.visit.left_at = None   # back in after a release, disconnect, or fast reset
                 return
             self.visit.left(t)   # elsewhere, or back in on another difficulty (a reset): a new visit
         if inst and diff and diff not in DUNGEON_DIFFICULTIES and diff not in RAID_DIFFICULTIES \
@@ -461,8 +479,6 @@ class _RunFinder:
             if self.visit:
                 self.close_visit()
             self.visit = _OpenRun(name, inst, t, difficulty=DUNGEON_DIFFICULTIES[diff])
-        elif self.visit and t - self.visit.left_at > 600:
-            self.close_visit()
 
     def key_start(self, t: float, f: list[str]):
         # CHALLENGE_MODE_START,"Name",instanceID,challengeModeID,keystoneLevel,[affixes]
@@ -524,6 +540,38 @@ class _RunFinder:
                                  encounters=[Encounter(f[1], t, encounter_id=encounter_id)])
             self.instance = inst   # a log started inside the raid has no ZONE_CHANGE yet
             return
+        if diff in DUNGEON_DIFFICULTIES and len(f) > 4:
+            inst = int(f[4])
+            if self.visit and self.visit.instance == inst:
+                if self.visit.left_at is not None and t - self.visit.left_at > 600:
+                    self.close_visit()
+                elif (self.visit.reentered_at is not None
+                      and any(e.encounter_id == encounter_id and e.killed
+                              for e in self.visit.encounters)):
+                    # Stepped out, reset the instance, and came back within 10 min: pulling an
+                    # already-killed boss means this is a new run.
+                    old = self.visit
+                    reentered = old.reentered_at
+                    carried_deaths = [d for d in old.deaths if d.time >= reentered]
+                    carried_lusts = [l for l in old.lusts if l.time >= reentered]
+                    old.deaths = [d for d in old.deaths if d.time < reentered]
+                    old.lusts = [l for l in old.lusts if l.time < reentered]
+                    old.left_at = old.prev_left_at
+                    self.close_visit()
+                    self.visit = _OpenRun(old.name, inst, reentered, difficulty=old.difficulty,
+                                          deaths=carried_deaths, lusts=carried_lusts)
+                else:
+                    self.instance, self.difficulty = inst, diff
+                    self.visit.left_at = None
+            if not (self.key and self.key.instance == inst) and not (
+                    self.visit and self.visit.instance == inst):
+                # Entered without a ZONE_CHANGE for the instance (e.g. Deadmines in WoW Forever,
+                # whose exterior cave shares the name, or logging started inside the dungeon).
+                if self.visit:
+                    self.close_visit()
+                name = self.zone_name if self.zone_name and self.zone_name != "UNKNOWN AREA" else "Dungeon"
+                self.instance, self.difficulty, self.zone_name = inst, diff, name
+                self.visit = _OpenRun(name, inst, t, difficulty=DUNGEON_DIFFICULTIES[diff])
         for r in self.open_runs():
             r.encounters.append(Encounter(f[1], t, encounter_id=encounter_id))
 
@@ -684,6 +732,9 @@ def count_special_mobs(runs: list[Run], logs: list[Path]):
 _CAST_GREP = r'  SPELL_CAST_(START|SUCCESS),Player-[^,]*,"[^"]*",0x[0-9a-fA-F]*[1-7],'
 # A START this long or less before a SUCCESS of the same spell is that cast's start (a hard cast).
 MAX_CAST_SECONDS = 10
+# Classic/WoW Forever ranged auto-attacks: they log START+SUCCESS on every shot, concurrently with
+# real casts (Aimed Shot, Multi-Shot), which would bloat casts and falsely mark casts as stopped.
+_AUTO_CASTS = {75, 5019}   # Auto Shot, Shoot (wand)
 
 # Enemies: Creature- or Vehicle- units whose flags say hostile (0x40) and controlled by the game
 # (0x200): 0xa48, 0x10a48 (someone's target), 0x2248 (a mob's summon). Hostile alone isn't enough:
@@ -778,7 +829,11 @@ def read_casts(logs: list[Path]) -> list[Cast | EnemyCast | Dispel]:
             casts.append(Dispel(t, f[1], kicked, kicked_name, f[5]))
             continue
         if event == "SPELL_INTERRUPT":
-            if not _is_enemy(f[4], f[6]):
+            try:
+                group_kicker = bool(int(f[2], 16) & _GROUP)
+            except ValueError:
+                group_kicker = False
+            if not group_kicker or not _is_enemy(f[4], f[6]):
                 continue
             c = pending.get(f[4])
             channel = channels.pop(f[4], None)
@@ -796,6 +851,8 @@ def read_casts(logs: list[Path]) -> list[Cast | EnemyCast | Dispel]:
             casts.append(c)
             continue
         if guid.startswith("Player-"):
+            if spell in _AUTO_CASTS:
+                continue
             try:
                 mine = int(f[2], 16) & 1 == 1
             except ValueError:
@@ -989,10 +1046,13 @@ def find_runs(events: Iterable[tuple[float, str, list[str]]], min_run_minutes: i
 
 # ── Moments: short clips of things outside dungeon runs and raid pulls ──
 
-MOMENT_DEATH, MOMENT_LEVEL, MOMENT_ELITE = "death", "level", "elite"
+MOMENT_DEATH, MOMENT_LEVEL, MOMENT_RARE, MOMENT_ELITE = "death", "level", "rare", "elite"
+# The setting for non-rare elites; their moments are still of kind MOMENT_ELITE, as rares are.
+NORMAL_ELITE = "normal_elite"
 # What the WoW addon notes as worth a clip when killed (UnitClassification), and what it's called.
 ELITE_KINDS = {"elite": "Elite", "rareelite": "Rare elite", "rare": "Rare",
                "worldboss": "World boss"}
+RARE_KINDS = {"rare", "rareelite", "worldboss"}
 # How many things a moment clip is named after, before "+ N more".
 MOMENT_NAMES = 3
 # Unit flags: the unit's affiliation is the last hex digit: 1 the player who logged, 2 party,
@@ -1002,11 +1062,11 @@ _MINE, _GROUP = 0x1, 0x7
 
 @dataclass
 class Moment:
-    kind: str                    # MOMENT_DEATH, MOMENT_LEVEL or MOMENT_ELITE
+    kind: str                    # MOMENT_DEATH, MOMENT_LEVEL, MOMENT_ELITE, or an addon Note's
     time: float
     what: str                    # "Death", "Level 12", "Elite: Bristleback Chief"
     zone: str = ""
-    start: float | None = None   # when the fight began, for an elite kill
+    start: float | None = None   # when the fight began, for an elite kill or a duel
     who: str = ""                # a death's player, as logged
 
 
@@ -1016,9 +1076,13 @@ def _zones(events: Iterable[tuple[float, str, list[str]]]) -> list[tuple[float, 
     for t, event, f in events:
         if event == "ZONE_CHANGE":
             try:
-                zones.append((t, f[1], int(f[2])))
+                name, diff = f[1], int(f[2])
             except (IndexError, ValueError):
-                pass
+                continue
+            # WoW Forever logs "UNKNOWN AREA" briefly on login/zoning before the real zone name.
+            if name == "UNKNOWN AREA":
+                name = zones[-1][1] if zones else ""
+            zones.append((t, name, diff))
     return zones
 
 
@@ -1090,10 +1154,10 @@ def find_moments(events: list[tuple[float, str, list[str]]], kinds: Iterable[str
                  levels: Iterable[tuple[float, int]] = (),
                  elites: Iterable[tuple[float, str, str, float]] = (),
                  runs: Iterable[tuple[float, float]] = (),
-                 seconds: int = 30) -> list[Run]:
+                 seconds: int = 30, notes: Iterable[Note] = ()) -> list[Run]:
     """A Run per moment clip: the player's deaths (from events), level-ups (levels: (time,
-    level), from the WoW addon) and elite kills (elites: elite_kills'), each `seconds` either
-    side; those closer together are one clip. Only the kinds asked for; none inside a dungeon run
+    level), from the WoW addon), elite kills (elites: elite_kills') and what else the addon
+    noted (notes; the ones saved with its key always), each `seconds` either side; those closer together are one clip. Only the kinds asked for; none inside a dungeon run
     or raid pull (runs: (start, end)), whose clips have them; elite kills only in the open
     world (difficulty 0), where every mob in a dungeon is elite."""
     kinds = set(kinds)
@@ -1103,23 +1167,31 @@ def find_moments(events: list[tuple[float, str, list[str]]], kinds: Iterable[str
         found += [Moment(MOMENT_DEATH, t, "Death", who=who) for t, who in _my_deaths(events)]
     if MOMENT_LEVEL in kinds:
         found += [Moment(MOMENT_LEVEL, t, f"Level {lvl}") for t, lvl in levels]
-    if MOMENT_ELITE in kinds:
+    if NORMAL_ELITE in kinds or MOMENT_RARE in kinds:
         for t, name, kind, began in elites:
-            if _zone_at(zones, t)[1] in (0, None):
+            wanted = (MOMENT_RARE in kinds) if kind in RARE_KINDS else (NORMAL_ELITE in kinds)
+            if wanted and _zone_at(zones, t)[1] in (0, None):
                 found.append(Moment(MOMENT_ELITE, t, f"{ELITE_KINDS.get(kind, 'Elite')}: {name}",
                                     start=min(began, t)))
+    found += [Moment(n.kind, n.time, n.what, start=n.start if n.start < n.time else None)
+              for n in notes if n.kind == MARK or n.kind in kinds]
     spans = list(runs)
     found = sorted((m for m in found if not any(a <= m.time <= b for a, b in spans)),
-                   key=lambda m: m.time)
+                   key=lambda m: (m.start or m.time, m.time))
     groups: list[list[Moment]] = []
+    group_end = 0.0
     for m in found:
         m.zone = _zone_at(zones, m.time)[0]
-        if groups and m.time - groups[-1][-1].time <= 2 * seconds:
+        m_start = m.start or m.time
+        if groups and m_start - group_end <= 2 * seconds:
             groups[-1].append(m)
+            group_end = max(group_end, m.time)
         else:
             groups.append([m])
+            group_end = m.time
     moments = []
     for g in groups:
+        g.sort(key=lambda m: m.time)
         what = list(dict.fromkeys(m.what for m in g))   # three deaths in a row: "Death"
         if len(what) > MOMENT_NAMES + 1:   # a string of kills: the name stays a file name's length
             what = what[:MOMENT_NAMES] + [f"{len(what) - MOMENT_NAMES} more"]

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from linux_wow_recorder import highlight
+from linux_wow_recorder import highlight, tracks
 from linux_wow_recorder.clips import media_length
 
 DETAILS = {
@@ -76,3 +76,47 @@ def test_a_highlight_keeps_its_dispels_and_a_deaths_hits():
     assert d["dispels"] == [[5.0, "H", 2, "A"]] and "2" in d["spells"]
     assert d["deaths"] == [{"name": "A", "at": 30.0, "hits": [{"at": -0.5, "spell": "Slam", "amount": 9}]}]
     assert "dispels" not in highlight.details(DETAILS, Path("a.mp4"), 120.0, 460.0)   # add-casts can
+
+
+def test_marks_go_along():
+    d = highlight.details({**DETAILS, "marks": [{"kind": "mark", "what": "x", "at": 130.0},
+                                                {"kind": "mark", "what": "y", "at": 900.0}]},
+                          Path("a.mp4"), 120.0, 460.0)
+    assert d["marks"] == [{"kind": "mark", "what": "x", "at": 10.0}]
+
+
+def test_what_fits_a_size():
+    media = tracks.Media(1440, 60.0, 20_000_000, ["WoW"])
+    short, minute = (highlight.shape(s, 10, False, media) for s in (10, 60))
+    assert short.lines > minute.lines and minute.fps == 30
+    for how, seconds in ((short, 10), (minute, 60)):
+        assert (how.video + how.audio) * seconds / 8 < 10_000_000
+    assert highlight.shape(600, 10, False, media) is None      # mush
+    assert highlight.shape(600, 100, False, media)
+    assert highlight.shape(60, 0, True, media).lines == 1080   # tall alone: no size
+    small = tracks.Media(180, 30.0, 4000, [])
+    assert highlight.shape(5, 10, False, small).lines == 0     # never made bigger
+    assert highlight.smaller(short, 11_000_000, 10).video < short.video * 10 / 11
+    assert highlight.output_path(Path("a.mp4"), Path("c"), 1, 5, 10, True).name == \
+        "a highlight 0m01s-0m05s (tall, 10 MB).mp4"
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_for_sharing_its_small_tall_and_has_one_sound_track(tmp_path):
+    clip, part = tmp_path / "a.mp4", tmp_path / "b.part"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=30",
+                    "-f", "lavfi", "-i", "sine", "-f", "lavfi", "-i", "sine=880", "-map", "0",
+                    "-map", "1", "-map", "2", "-t", "6", "-pix_fmt", "yuv420p", str(clip)], check=True)
+    media = tracks.probe(clip)
+    assert media.height == 360 and len(media.tracks) == 2
+    how = highlight.Shape(500_000, 64_000, 360)
+    done = [cmd for cmd in highlight.share_commands(clip, 1, 5, part, how, True, media, [1.0, 0.2])
+            if subprocess.run(cmd, capture_output=True).returncode == 0][:1]
+    if not done:
+        pytest.skip("no H.264 encoder here")
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,width,height",
+                          "-of", "csv=p=0", str(part)], capture_output=True, text=True).stdout.split()
+    assert out == ["video,360,640", "audio"] and 3.8 <= media_length(part) <= 4.3
+    subprocess.run(highlight.mixed_command(clip, 1, 5, part, [0.5, 1.0]), check=True,
+                   capture_output=True)
+    assert len(tracks.probe(part).tracks) == 1

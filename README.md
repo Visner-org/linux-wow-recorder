@@ -7,8 +7,8 @@ boss pull, using WoW's combat log. Each clip comes with its boss pulls, deaths a
 
 ![The clip browser: Mythic+ clips with their results, and a run's timeline of boss pulls, deaths and lusts](docs/screenshot.png)
 
-**New in 1.3.5:** the enemies' casts and who kicked them, what killed you, a Kicks tab, the
-enemies' next casts, and your best run of each dungeon. Older changes: [Releases](../../releases).
+**New in 1.3.22:** cover your chat while recording, a key that saves a moment, two clips side by
+side, highlights that fit an upload limit, and color themes. Older changes: [Releases](../../releases).
 
 **Docs:** [user guide](docs/user-guide.md) · [reference](docs/reference.md) ·
 [development](docs/development.md)
@@ -24,7 +24,7 @@ enemies' next casts, and your best run of each dungeon. Older changes: [Releases
 - **Only WoW's window** if you like, so notifications stay out.
 - **Clip browser** with a timeline of pulls, deaths, lusts and casts, the enemies' casts too,
   and what killed whom; highlights, drawing on a frame, **Hide chat** (a copy with your chat
-  blacked out) and a YouTube description with chapters.
+  blacked out), two clips side by side, and a YouTube description with chapters.
 - **Discord or Fluxer messages** (optional) when clips are ready or something goes wrong.
 - Retail, Classic, PTR and beta. Runs as you, never as root.
 
@@ -36,7 +36,8 @@ enemies' next casts, and your best run of each dungeon. Older changes: [Releases
 - Logs stay on your computer, with your names, IPs and webhook links already blanked out.
   **Make a report file** writes a copy you can share yourself; nothing is sent.
 - The YouTube button only opens youtube.com/upload in your browser. You do the upload.
-- WoW's chat is in your clips. Use **Hide chat** before sharing.
+- WoW's chat is in your clips. Turn on **Cover chat while recording**, or use **Hide chat**
+  before sharing.
 
 Check it yourself: `grep -rn urlopen src/` finds the only two places that connect,
 [`notify.py`](src/linux_wow_recorder/notify.py) and

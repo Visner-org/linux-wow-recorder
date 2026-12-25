@@ -110,3 +110,23 @@ def test_canceled_reads_the_recorders_output(tmp_path):
     rec.output_log.write_text("gsr error: gsr_capture_portal_setup: desktop portal capture failed. "
                               "It seems like desktop portal capture was canceled by the user.\n")
     assert rec.canceled()
+
+
+def test_another_apps_sound_is_a_track_of_its_own():
+    from linux_wow_recorder.config import audio_app
+    assert audio_tracks("wow", True, "Discord") == ["wow", "default_input", "app:Discord"]
+    assert audio_app(["wow", "default_input", "app:Discord"]) == "Discord"
+    assert audio_app(["wow|app:Discord"]) == ""   # mixed into WoW's: not one of its own
+
+
+def test_track_names_for_people():
+    from linux_wow_recorder import tracks
+    names = ["Applications: Wow.exe, World of Warcraft", "Devices: Default output",
+             "Devices: Default input", "Applications: discord", ""]
+    assert [tracks.label(n, i) for i, n in enumerate(names, 1)] == [
+        "WoW", "Desktop", "Microphone", "Discord", "Track 5"]
+    media = tracks.parse_probe('{"streams": [{"codec_type": "video", "height": 1440, "bit_rate": '
+                               '"20000000", "avg_frame_rate": "60/1"}, {"codec_type": "audio", '
+                               '"tags": {"name": "Devices: Default input"}}]}')
+    assert (media.height, media.fps, media.bitrate, media.tracks) == (1440, 60, 20_000_000, ["Microphone"])
+    assert tracks.parse_probe("nonsense").tracks == []

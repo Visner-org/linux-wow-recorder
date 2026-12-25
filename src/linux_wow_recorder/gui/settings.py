@@ -10,21 +10,22 @@ import shlex
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QFile, QProcess, Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QFile, QProcess, QSize, QTimer, QUrl, Qt
+from PySide6.QtGui import QDesktopServices, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog,
-                               QFileDialog, QFormLayout, QHBoxLayout, QLabel,
+                               QFileDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QLabel,
                                QLineEdit, QListWidget, QMessageBox, QPlainTextEdit, QPushButton,
                                QRadioButton,
-                               QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QVBoxLayout,
+                               QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QToolButton, QVBoxLayout,
                                QWidget)
 
-from .. import (APP_TITLE, REPO_URL, __version__, addon, clips, config, logs, recorder, service,
-                state, uninstall, updates)
+from .. import (APP_TITLE, REPO_URL, __version__, addon, clips, config, cover, hidechat, logs,
+                recorder, service, state, uninstall, updates)
 from ..cli import find_recorder_command
 from ..config import CONFIG_FILE, MAX_WEBHOOKS, NOTIFY_EVENTS, ConfigError
 from ..notify import Notifier
 from . import desktop, model, theme
+from .coverbox import CoverDialog, sample_clip
 from .overlay import MonitorFlash
 
 PORTAL_INFO = """\
@@ -42,7 +43,7 @@ To never see the dialog, pick a monitor (DP-1, HDMI-A-1, ...) in this list.</p>"
 DEFAULT_CAPTURE = [("portal", "A window or screen you pick (e.g. only WoW)"),
                    ("screen", model.SCREEN_LABEL)]
 PAGES = ("Folders and capture", "Sound", "Clips and storage", "Notifications", "WoW addon",
-         "Advanced", "About")
+         "Advanced", "Appearance", "About")
 # Which page each checked field is on, so the sidebar can mark a page with a problem.
 FIELD_PAGE = {"combat_log_dir": 0, "output_dir": 0, "stop_below_gb": 2, "other_folders": 2,
               "webhooks": 3, "recorder_command": 5, "after_clips": 5}
@@ -68,6 +69,7 @@ def _hint(text: str = "") -> QLabel:
 
 def _heading(text: str) -> QLabel:
     label = QLabel(text)
+    label.setProperty("heading", True)
     font = label.font()
     font.setBold(True)
     font.setPointSizeF(font.pointSizeF() * 1.15)
@@ -77,6 +79,7 @@ def _heading(text: str) -> QLabel:
 
 def _spin(value, low, high, suffix="", zero_text="") -> QSpinBox:
     box = QSpinBox()
+    box.lineEdit().setTextMargins(5, 0, 0, 0)   # a style sheet's padding does nothing here
     box.setRange(low, high)
     box.setValue(int(value))
     box.setSuffix(suffix)
@@ -148,7 +151,7 @@ def _form() -> QFormLayout:
     return form
 
 
-class SettingsWindow(QDialog):
+class SettingsWindow(theme.Themed, QDialog):
     def __init__(self, on_saved=None):
         super().__init__()
         self.on_saved = on_saved
@@ -205,9 +208,7 @@ class SettingsWindow(QDialog):
         else:
             self.build_pages(layout)
         self.watch_changes()
-        self._theming = False
-        self.apply_theme()
-        self.update_checks()
+        self.retheme()
         self.fit_to_screen()
 
     # ── Layout ──
@@ -226,6 +227,7 @@ class SettingsWindow(QDialog):
             [_heading("Recorder"), p["recorder"], _heading("After clips"), p["hook"],
              _heading("Background service"), p["service"], _heading("Logs"), p["logging"],
              _heading("Uninstall"), self.uninstall_part()],
+            [_heading("Theme"), self.theme_part()],
             [_heading(APP_TITLE), self.about_part(), _heading("New versions"), p["updates"],
              _heading("License"), self.license_part()],
         ]
@@ -246,11 +248,32 @@ class SettingsWindow(QDialog):
             self.stack.addWidget(scroll)
         self.sidebar.currentRowChanged.connect(self.stack.setCurrentIndex)
         self.sidebar.setCurrentRow(0)
+        # A search box over the page list: pages without the words are hidden, and the first
+        # that has them opens.
+        self.page_search = QLineEdit()
+        self.page_search.setPlaceholderText("Search settings")
+        self.page_search.setClearButtonEnabled(True)
+        self.page_search.setToolTip("Search the settings (Ctrl+F)")
+        self.page_search.textChanged.connect(self.filter_pages)
+        QShortcut(QKeySequence.Find, self, self.page_search.setFocus)
+        side = QVBoxLayout()
+        side.addWidget(self.page_search)
+        side.addWidget(self.sidebar, 1)
+        side_box = QWidget()
+        side_box.setFixedWidth(self.sidebar.maximumWidth())
+        side_box.setLayout(side)
+        side.setContentsMargins(0, 0, 0, 0)
         body = QHBoxLayout()
-        body.addWidget(self.sidebar)
+        body.addWidget(side_box)
         body.addWidget(self.stack, 1)
 
         self.save_button.clicked.connect(self.save)
+        self.save_button.setToolTip("Ctrl+S")
+        # Keyboard: Ctrl+S saves, Ctrl+Page Up / Page Down move between the pages.
+        QShortcut(QKeySequence.Save, self, self.save_button.click)
+        for keys, step in (("Ctrl+PgDown", 1), ("Ctrl+PgUp", -1)):
+            QShortcut(QKeySequence(keys), self, lambda step=step: self.sidebar.setCurrentRow(
+                max(0, min(self.sidebar.count() - 1, self.sidebar.currentRow() + step))))
         buttons = QHBoxLayout()
         buttons.addWidget(_hint(f"Saved to {str(CONFIG_FILE).replace(str(Path.home()), '~', 1)}"), 1)
         buttons.addWidget(self.cancel_button)
@@ -258,6 +281,27 @@ class SettingsWindow(QDialog):
         layout.addLayout(body, 1)
         layout.addWidget(self.problems)
         layout.addLayout(buttons)
+
+    def page_text(self, index: int) -> str:
+        """All the words on a page, lower case: its labels, boxes and buttons."""
+        page = self.stack.widget(index)
+        texts = [PAGES[index]]
+        for kind in (QLabel, QCheckBox, QRadioButton, QPushButton, QGroupBox):
+            for w in page.findChildren(kind):
+                texts.append(w.title() if kind is QGroupBox else w.text())
+        return " ".join(texts).lower()
+
+    def filter_pages(self, text: str):
+        words = text.lower().split()
+        first = None
+        for i in range(self.sidebar.count()):
+            found = all(w in self.page_text(i) for w in words)
+            self.sidebar.item(i).setHidden(not found)
+            if found and first is None:
+                first = i
+        current = self.sidebar.currentRow()
+        if first is not None and self.sidebar.item(current).isHidden():
+            self.sidebar.setCurrentRow(first)
 
     def build_wizard(self, layout: QVBoxLayout):
         p = self.parts
@@ -327,16 +371,7 @@ class SettingsWindow(QDialog):
         self.resize(width, height)
 
     def apply_theme(self):
-        """Colours from theme.py, set again when the desktop's theme changes."""
-        self.setStyleSheet(f"QLabel[muted=\"true\"] {{ color: {theme.muted().name()}; }}")
-        self.update_checks()
-
-    def changeEvent(self, event):
-        super().changeEvent(event)
-        if event.type() == QEvent.PaletteChange and not getattr(self, "_theming", True):
-            self._theming = True   # setStyleSheet sends palette changes of its own
-            self.apply_theme()
-            self._theming = False
+        self.update_checks()   # its lines have the theme's colours in them
 
     def watch_changes(self):
         """Any edit re-checks the fields and the Save button's words, after a pause."""
@@ -549,7 +584,99 @@ class SettingsWindow(QDialog):
             self.quality.addItem(label, value)
         self.quality.setCurrentIndex(max(0, self.quality.findData(r["quality"])))
         form.addRow("Quality", self.quality)
+
+        self.cover = QCheckBox("Cover chat while recording")
+        self.cover.setChecked(bool(r["cover"]))
+        self.cover.clicked.connect(self.cover_clicked)
+        self.cover.toggled.connect(lambda _: self.show_cover())
+        self.cover_boxes = cover.boxes(r["cover_boxes"])
+        self.cover_picture = r["cover_picture"]
+        self.cover_button = QPushButton("Set boxes...")
+        self.cover_button.clicked.connect(self.set_cover_boxes)
+        self.cover_picture_button = QPushButton()
+        self.cover_picture_button.clicked.connect(self.pick_cover_picture)
+        self.cover_process: QProcess | None = None
+        row = QHBoxLayout()
+        row.addWidget(self.cover)
+        row.addWidget(self.cover_button)
+        row.addWidget(self.cover_picture_button)
+        row.addStretch(1)
+        self.cover_hint = _hint()
+        form.addRow("Chat", _field(row, self.cover_hint))
+        self.show_cover()
         return _section(form)
+
+    def show_cover(self):
+        on = self.cover.isChecked()
+        self.cover_button.setVisible(on)
+        self.cover_picture_button.setVisible(on)
+        self.cover_picture_button.setText("Use black" if self.cover_picture else "Use a picture...")
+        self.cover_hint.setText(
+            "Covered for good: it can't be uncovered in the recording." if not on else
+            f"{len(self.cover_boxes)} box{'es' if len(self.cover_boxes) != 1 else ''}, "
+            + (Path(self.cover_picture).name if self.cover_picture else "black")
+            + ". Try it with the 5-second test.")
+
+    def cover_clicked(self, on: bool):
+        """Ticked by hand: says so if it can't work here, and asks for the boxes the first
+        time."""
+        if not on:
+            return
+        try:
+            command = shlex.split(self.data["recorder"]["command"])
+        except ValueError:
+            command = []
+        if why := cover.unavailable(command):
+            self.cover.setChecked(False)
+            QMessageBox.warning(self, APP_TITLE, f"Can't cover the chat here. {why}.")
+        elif not self.cover_boxes:
+            self.set_cover_boxes()
+
+    def set_cover_boxes(self):
+        """The boxes are drawn on a frame of the newest clip, read in the background."""
+        if self.cover_process:
+            return
+        out = self.data["paths"]["output_dir"]
+        clip = sample_clip(Path(out).expanduser() / "clips") if out else None
+        if clip is None:
+            self.cover_dialog(QPixmap())
+            return
+        process = self.cover_process = QProcess(self)
+        cmd = hidechat.frame_command(clip, 20, Path("pipe:1"))
+        done = []
+
+        def finished():
+            if done:
+                return   # errorOccurred and finished both came
+            done.append(True)
+            frame = QPixmap()
+            frame.loadFromData(process.readAllStandardOutput())
+            self.cover_process = None
+            process.deleteLater()
+            self.cover_dialog(frame)
+        process.finished.connect(lambda *_: finished())
+        process.errorOccurred.connect(lambda e: e == QProcess.FailedToStart and finished())
+        process.start(cmd[0], cmd[1:])
+        QTimer.singleShot(15_000, process, process.kill)
+
+    def cover_dialog(self, frame: QPixmap):
+        dialog = CoverDialog(frame, self.cover_boxes, self)
+        if dialog.exec() == QDialog.Accepted:
+            self.cover_boxes = dialog.boxes
+        if not self.cover_boxes:
+            self.cover.setChecked(False)
+        self.show_cover()
+        self.update_checks()
+
+    def pick_cover_picture(self):
+        if self.cover_picture:
+            self.cover_picture = ""
+        else:
+            self.cover_picture, _ = QFileDialog.getOpenFileName(
+                self, "A picture to cover the chat with", str(Path.home()),
+                "Pictures (*.png *.jpg *.jpeg *.webp *.bmp)")
+        self.show_cover()
+        self.update_checks()
 
     def test_part(self) -> QWidget:
         self.test_button = QPushButton("Save and record a 5-second test")
@@ -573,12 +700,49 @@ class SettingsWindow(QDialog):
             box.addWidget(button)
         self.mic = QCheckBox("Also record my microphone (as a track of its own)")
         self.mic.setChecked(any("default_input" in a for a in r["audio"]))
+        self.app_sound = QComboBox()
+        self.app_sound.setEditable(True)   # one that isn't running now can be typed
+        self.app_sound.addItem("")
+        self.app_sound.setCurrentText(config.audio_app(r["audio"]))
+        self.app_sound.lineEdit().setPlaceholderText("None (e.g. Discord)")
+        self.app_sound.setMinimumContentsLength(16)
         # A hand-edited track list is kept unless these controls are changed.
-        self.loaded_sound = (current, self.mic.isChecked())
+        self.loaded_sound = (current, self.mic.isChecked(), self.app_sound.currentText().strip())
         self.loaded_audio = list(r["audio"])
+        self.list_sound_apps()
         box.addSpacing(6)
         box.addWidget(self.mic)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Also record this app, as a track of its own:"))
+        row.addWidget(self.app_sound)
+        row.addStretch(1)
+        box.addLayout(row)
+        box.addWidget(_hint("Each track gets its own volume in the clips window."))
         return _section(box)
+
+    def list_sound_apps(self):
+        """Offers the programs with sound now, asked of the recorder in the background."""
+        try:
+            cmd = shlex.split(self.data["recorder"]["command"])
+        except ValueError:
+            return
+        if not cmd:
+            return
+        process = QProcess(self)
+
+        def listed():
+            try:
+                out = bytes(process.readAllStandardOutput()).decode(errors="replace")
+                typed = self.app_sound.currentText()
+                for name in sorted({l.strip() for l in out.splitlines() if l.strip()}, key=str.lower):
+                    if self.app_sound.findText(name) < 0:
+                        self.app_sound.addItem(name)
+                self.app_sound.setCurrentText(typed)
+            except RuntimeError:
+                pass   # the window closed first
+        process.finished.connect(lambda *_: listed())
+        process.start(cmd[0], [*cmd[1:], "--list-application-audio"])
+        QTimer.singleShot(15_000, process, process.kill)
 
     def clips_part(self) -> QWidget:
         c = self.data["clips"]
@@ -625,7 +789,8 @@ class SettingsWindow(QDialog):
         seconds.addRow("Video before and after", self.moment_seconds)
         moments.addLayout(seconds)
         return _section(form, _heading("Mythic+ keys"), keys, _heading("Moments"),
-                        _hint("Short clips outside dungeons, cut when WoW closes."), moments,
+                        _hint("Short clips outside dungeons, cut when WoW closes. The addon also has a "
+                              "key to save a moment: WoW's Options > Keybindings > AddOns."), moments,
                         _heading("Also show clips from"), self.other_folders_part())
 
     def clips_window_part(self) -> QWidget:
@@ -636,6 +801,29 @@ class SettingsWindow(QDialog):
             box.toggled.connect(self.update_checks)
             self.window_parts[key] = box
         return _section(*self.window_parts.values())
+
+    def theme_part(self) -> QWidget:
+        """A button per theme with its picture. A click changes every window right away and is
+        remembered: it's the app's own choice, not part of the service's config (Save)."""
+        self.theme_buttons = {}
+        group = QButtonGroup(self)
+        grid = QGridLayout()
+        grid.setSpacing(12)
+        for i, (name, label) in enumerate(theme.THEMES.items()):
+            b = QToolButton()
+            b.setObjectName("theme")
+            b.setText(label)
+            b.setIcon(theme.preview(name))
+            b.setIconSize(QSize(132, 78))
+            b.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+            b.setCheckable(True)
+            b.setChecked(name == theme.current())
+            b.clicked.connect(lambda _=False, name=name: theme.pick(QApplication.instance(), name))
+            group.addButton(b)
+            self.theme_buttons[name] = b
+            grid.addWidget(b, i // 3, i % 3)
+        grid.setColumnStretch(3, 1)
+        return _section(grid, _hint("Changes right away."))
 
     def other_folders_part(self) -> QWidget:
         """Folders on this computer the clip browser lists clips from, besides clips/."""
@@ -1010,10 +1198,14 @@ class SettingsWindow(QDialog):
         r["fps"] = self.fps.currentData()
         r["quality"] = self.quality.currentData()
         game = list(config.GAME_SOUND)[max(0, self.game_sound.checkedId())]
-        if (game, self.mic.isChecked()) == self.loaded_sound:
+        r["cover"] = self.cover.isChecked()
+        r["cover_boxes"] = cover.box_texts(self.cover_boxes)
+        r["cover_picture"] = self.cover_picture
+        app = self.app_sound.currentText().strip().replace("|", "")
+        if (game, self.mic.isChecked(), app) == self.loaded_sound:
             r["audio"] = list(self.loaded_audio)
         else:
-            r["audio"] = config.audio_tracks(game, self.mic.isChecked())
+            r["audio"] = config.audio_tracks(game, self.mic.isChecked(), app)
         s, c = d["storage"], d["clips"]
         s["session_retention_days"] = self.session_days.value()
         s["clip_retention_days"] = self.clip_days.value()

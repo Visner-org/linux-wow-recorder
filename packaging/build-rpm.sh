@@ -1,11 +1,12 @@
 #!/bin/bash
 # Builds dist/linux-wow-recorder-<version>-1.<dist>.noarch.rpm for Fedora-based distros.
-# Needs uv and rpm-build. Run from anywhere: ./packaging/build-rpm.sh
+# Needs uv, gcc and rpm-build. Run from anywhere: ./packaging/build-rpm.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 version=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' src/linux_wow_recorder/__init__.py)
 rm -rf build/rpm dist/*.whl
+tools/build-cover.sh
 uv build --wheel --out-dir dist
 wheel=$(basename dist/linux_wow_recorder-"$version"-*.whl)
 

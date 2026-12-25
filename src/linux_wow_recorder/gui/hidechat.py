@@ -5,6 +5,7 @@ from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QVBoxLayout, QWidget
 
 from .. import APP_TITLE, hidechat
+from . import theme
 
 HANDLE = 14   # px: the corner to drag to resize
 
@@ -87,7 +88,7 @@ class BoxPicker(QWidget):
         self.drag = None
 
 
-class HideChatDialog(QDialog):
+class HideChatDialog(theme.Themed, QDialog):
     def __init__(self, frame: QPixmap, box: hidechat.Box, parent=None):
         super().__init__(parent)
         self.setWindowTitle(f"{APP_TITLE}: hide chat")
@@ -102,6 +103,7 @@ class HideChatDialog(QDialog):
         layout.addWidget(self.picker, 1)
         layout.addWidget(buttons)
         self.resize(1100, 700)
+        self.retheme()
 
     @property
     def box(self) -> hidechat.Box:

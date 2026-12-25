@@ -139,7 +139,8 @@ def cmd_setup(args) -> int:
     while (answer := ask("Number", str(current))) not in [str(i) for i in range(1, len(choices) + 1)]:
         pass
     mic = ask_yes("Record your microphone too?", any("default_input" in a for a in rec["audio"]))
-    rec["audio"] = config.audio_tracks(choices[int(answer) - 1], mic)
+    rec["audio"] = config.audio_tracks(choices[int(answer) - 1], mic,
+                                       config.audio_app(rec["audio"]))
 
     print("\n4. Discord or Fluxer messages (optional)")
     print("   Discord: Server Settings > Integrations > Webhooks > New Webhook > Copy Webhook URL.")

@@ -6,6 +6,7 @@ They need the gui extra and the gui-test group: uv run --extra gui --group gui-t
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -321,7 +322,7 @@ def test_saving_restarts_the_service_only_when_the_config_changed(qtbot, cfg, fa
     monkeypatch.setattr(settings.desktop, "remove_autostart", lambda: None)
     w = settings.SettingsWindow()
     qtbot.addWidget(w)
-    assert not w.wizard and w.sidebar.count() == 7
+    assert not w.wizard and w.sidebar.count() == 8
     qtbot.waitUntil(lambda: w.save_button.text() == "Save", timeout=3000)
 
     w.tray_at_login.toggle()                  # not in the config file: no restart
@@ -1310,6 +1311,8 @@ def test_settings_keeps_a_hand_edited_audio_list_until_sound_is_changed(qtbot, c
     qtbot.addWidget(w)
     assert w.collect()["recorder"]["audio"] == [config.WOW_SOUND, "app:discord"]
     w.mic.setChecked(True)
+    assert w.collect()["recorder"]["audio"] == config.audio_tracks("wow", True, "discord")
+    w.app_sound.setCurrentText("")
     assert w.collect()["recorder"]["audio"] == config.audio_tracks("wow", True)
 
 
@@ -1326,3 +1329,231 @@ def test_closed_clip_browser_stops_its_timers_and_reloads_when_shown(qtbot, cfg,
     assert reloads == []
     w.show()
     assert reloads == [1]
+
+
+def test_search_shortcut_and_no_match_text(qtbot, cfg):
+    make_clip(cfg, "a.mp4", dungeon="Ara-Kara", result="timed", label="+10 Timed", level=10)
+    w = browser.ClipBrowser()
+    qtbot.addWidget(w)
+    w.set_mode(model.KEYS)
+    qtbot.waitUntil(lambda: w.tree.topLevelItemCount() == 1, timeout=10_000)
+    w.search.setText("zzz")
+    assert w.shown == 0 and "nothing matches" in w.count.text()
+    w.focus_search()
+    assert w.search.selectedText() == "zzz"
+
+
+def test_sort_button_and_arrow_keys(qtbot, cfg):
+    make_clip(cfg, "a.mp4", dungeon="Ara-Kara", result="timed", label="+10 Timed", level=10)
+    make_clip(cfg, "b.mp4", dungeon="Dawnbreaker", result="timed", label="+10 Timed", level=10)
+    w = browser.ClipBrowser()
+    qtbot.addWidget(w)
+    w.set_mode(model.KEYS)
+    qtbot.waitUntil(lambda: w.cards.count() == 2, timeout=10_000)
+    assert w.sort_button.text() == "Sort: Newest first"
+    w.sort_button.click()
+    assert w.sort_key == "oldest" and w.sort_button.text() == "Sort: Oldest first"
+    first = w.cards.item(0).data(Qt.UserRole)
+    w.select(first)
+    w.step_list(1)
+    assert str(w.current.path) == w.cards.item(1).data(Qt.UserRole)
+    w.step_list(1)   # at the end: stays
+    assert str(w.current.path) == w.cards.item(1).data(Qt.UserRole)
+    # The real keys: Ctrl+F into the search box, then Up picks the clip above.
+    w.show()
+    QApplication.setActiveWindow(w)   # shortcuts need the window active
+    qtbot.keyClick(w, Qt.Key_F, Qt.ControlModifier)
+    assert w.search.hasFocus()
+    qtbot.keyClick(w.search, Qt.Key_Up)
+    assert str(w.current.path) == w.cards.item(0).data(Qt.UserRole)
+
+
+def test_mode_shortcut_buttons_and_help(qtbot, cfg):
+    w = browser.ClipBrowser()
+    qtbot.addWidget(w)
+    assert "Ctrl+2" in w.mode_buttons[model.RAIDS].toolTip()
+    assert any("Ctrl+F" == k for k, _ in w.SHORTCUTS)
+
+
+def test_settings_search_hides_other_pages(qtbot, cfg):
+    w = settings.SettingsWindow()
+    qtbot.addWidget(w)
+    w.page_search.setText("webhook")
+    shown = [i for i in range(w.sidebar.count()) if not w.sidebar.item(i).isHidden()]
+    assert shown and len(shown) < w.sidebar.count()
+    assert not w.sidebar.item(w.sidebar.currentRow()).isHidden()
+    w.page_search.setText("")
+    assert not any(w.sidebar.item(i).isHidden() for i in range(w.sidebar.count()))
+
+
+def make_video(clip, seconds=6, tracks=1):
+    """A real little video in place of make_clip's stand-in."""
+    sounds = [a for i in range(tracks) for a in ("-f", "lavfi", "-i", f"sine={440 * (i + 1)}")]
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=10",
+                    *sounds, *(a for i in range(tracks + 1) for a in ("-map", str(i))), "-t", str(seconds),
+                    "-g", "10", "-pix_fmt", "yuv420p", "-f", "mp4", str(clip)], check=True)
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_a_highlight_to_share(qtbot, cfg, monkeypatch):
+    clip = make_clip(cfg, "a.mp4", dungeon="Ara-Kara", result="completed", clip_length=6.0)
+    make_video(clip)
+    w = browser.ClipBrowser()
+    qtbot.addWidget(w)
+    w.start_highlight()
+    w.timeline.set_marks((1.0, 5.0))
+    w.highlight_size.setCurrentIndex(w.highlight_size.findData(10))
+    w.highlight_tall.setChecked(True)
+    monkeypatch.setattr(browser.highlight, "shape", lambda *a: None)
+    said = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *a: said.append(a[2]))
+    w.save_highlight()
+    assert "Too long for 10 MB" in said[0] and w.highlight_job is None
+    monkeypatch.undo()
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: said.append(a[2]))
+    w.save_highlight()
+    qtbot.waitUntil(lambda: w.highlight_job is None, timeout=60_000)
+    out = cfg.clips_dir / "a highlight 0m01s-0m05s (tall, 10 MB).mp4"
+    assert out.exists() and read_sidecar(out)["highlight"]["of"] == "a.mp4", said
+    assert w.save_highlight_button.text() == "Save highlight"
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_each_sound_track_has_a_volume(qtbot, cfg):
+    make_video(make_clip(cfg, "a.mp4", dungeon="Ara-Kara", result="completed"), tracks=2)
+    w = browser.ClipBrowser()
+    qtbot.addWidget(w)
+    qtbot.waitUntil(lambda: len(w.mixer.labels) == 2, timeout=30_000)
+    assert w.mixer.button.isVisibleTo(w) and w.mixer.volumes() is None
+    w.mixer.set_level("Track 2", 25)
+    w.volume.setValue(40)
+    [(extra, out)] = w.mixer.extras
+    assert w.mixer.volumes() == [1.0, 0.25]
+    qtbot.waitUntil(lambda: extra.activeAudioTrack() == 1, timeout=30_000)
+    w.play()
+    qtbot.waitUntil(lambda: extra.position() > 0, timeout=30_000)
+    assert out.volume() == pytest.approx(0.1) and w.audio.volume() == pytest.approx(0.4)
+    w.set_muted(True)
+    assert out.isMuted()
+    w.set_muted(False)
+    w.toggle_play()
+    qtbot.waitUntil(lambda: extra.playbackState() != QMediaPlayer.PlayingState, timeout=30_000)
+    w.mixer.set_level("Track 2", 100)
+
+
+PAUSES = """
+import sys, time
+from PySide6.QtCore import QUrl
+from PySide6.QtMultimedia import QMediaPlayer
+from PySide6.QtWidgets import QApplication
+from linux_wow_recorder.gui.mixer import sound_output
+app = QApplication([])
+for _ in range(8):
+    both = [(QMediaPlayer(), sound_output()) for _ in range(3)]
+    for p, out in both:
+        p.setAudioOutput(out)
+        p.setSource(QUrl.fromLocalFile(sys.argv[1]))
+        p.play()
+    end = time.time() + 0.15
+    while time.time() < end:
+        app.processEvents()
+    for again in (True, False):
+        for p, out in both:
+            p.pause()
+            p.setAudioOutput(None)
+        for p, out in both if again else ():
+            p.setAudioOutput(out)
+            p.play()
+"""
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_pausing_never_freezes(tmp_path):
+    # In a process of its own: a freeze would take the tests with it.
+    sound = tmp_path / "a.m4a"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=duration=5", str(sound)], check=True)
+    subprocess.run([sys.executable, "-c", PAUSES, str(sound)], check=True, timeout=30,
+                   capture_output=True)
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_two_pulls_side_by_side(qtbot, cfg):
+    raid = dict(kind="raid", dungeon="Vexie", raid="Undermine", result="wipe", clip_length=6.0)
+    make_video(make_clip(cfg, "a.mp4", **raid, pull=1, encounters=[
+        {"name": "Vexie", "start": 4.0, "end": 5.5, "killed": False}]))
+    make_video(make_clip(cfg, "b.mp4", **{**raid, "run_start": RUN_START + 60}, pull=2, encounters=[
+        {"name": "Vexie", "start": 3.5, "end": 5.5, "killed": False}]))
+    w = browser.ClipBrowser()
+    qtbot.addWidget(w)
+    w.set_mode(model.RAIDS)
+    w.fill_list(select=cfg.clips_dir / "b.mp4")
+    assert w.current.pull == 2 and w.compare_button.isVisibleTo(w)
+    w.compare()
+    c = w.compare_window
+    assert (c.left.clip.pull, c.right.clip.pull) == (2, 1) and c.points.currentText() == "The pull"
+    assert c.offset == 0.5
+    qtbot.waitUntil(lambda: c.left.player.duration() > 0 and c.right.player.duration() > 0, timeout=30_000)
+    c.line_up()
+    qtbot.waitUntil(lambda: abs(c.right.player.position() - c.left.player.position() - 500) < 100,
+                    timeout=30_000)
+    c.toggle_play()
+    qtbot.waitUntil(lambda: c.left.playing() and c.right.playing(), timeout=30_000)
+    c.toggle_play()
+    assert not c.left.playing() and not c.right.playing()
+    c.nudge(-2.0)   # the right clip hasn't begun yet there: it waits at its start
+    c.seek(0.5)
+    c.sync()
+    assert c.wanted(0.5) == -1.0 and not c.right.playing()
+    c.close()
+
+
+def test_the_cover_boxes_dialog(qtbot):
+    from linux_wow_recorder.gui.coverbox import CoverDialog, CoverPicker
+    from PySide6.QtGui import QPixmap
+    picker = CoverPicker(QPixmap(640, 360), [(0.0, 0.5, 0.25, 0.25)])
+    qtbot.addWidget(picker)
+    picker.resize(640, 360)
+    qtbot.mousePress(picker, Qt.LeftButton, pos=QPoint(320, 36))   # an empty place: a second box
+    qtbot.mouseMove(picker, QPoint(480, 72))
+    qtbot.mouseRelease(picker, Qt.LeftButton, pos=QPoint(480, 72))
+    assert picker.boxes == [(0.0, 0.5, 0.25, 0.25), (0.5, 0.1, 0.25, 0.1)]
+    qtbot.mousePress(picker, Qt.LeftButton, pos=QPoint(80, 200))   # the first one: moved
+    qtbot.mouseMove(picker, QPoint(144, 200))
+    qtbot.mouseRelease(picker, Qt.LeftButton, pos=QPoint(144, 200))
+    assert picker.boxes[0] == (0.1, 0.5, 0.25, 0.25)
+    qtbot.mouseClick(picker, Qt.LeftButton, pos=QPoint(600, 350))  # only a click: no box
+    assert len(picker.boxes) == 2
+    picker.current = 0
+    picker.remove()
+    assert picker.boxes == [(0.5, 0.1, 0.25, 0.1)]
+    d = CoverDialog(None, [])   # no clip to show, and none set yet
+    qtbot.addWidget(d)
+    assert len(d.boxes) == 1
+    d.remove_button.click()
+    assert d.boxes == [] and not d.remove_button.isEnabled()
+
+
+def test_settings_cover_the_chat(qtbot, cfg, fake_recorder, monkeypatch):
+    from linux_wow_recorder import cover
+    w = settings.SettingsWindow()
+    qtbot.addWidget(w)
+    assert not w.collect()["recorder"]["cover"] and not w.cover_button.isVisibleTo(w)
+    warned = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: warned.append(a[2]))
+    monkeypatch.setattr(cover, "unavailable", lambda cmd: "Not with the recorder's Flatpak")
+    w.cover.click()
+    assert warned and not w.cover.isChecked()
+
+    class Dialog:
+        boxes = [(0.0, 0.7, 0.25, 0.3)]
+
+        def __init__(self, frame, boxes, parent):
+            pass
+
+        def exec(self):
+            return settings.QDialog.Accepted
+    monkeypatch.setattr(cover, "unavailable", lambda cmd: None)
+    monkeypatch.setattr(settings, "CoverDialog", Dialog)
+    w.cover.click()
+    r = w.collect()["recorder"]
+    assert r["cover"] and r["cover_boxes"] == ["0,0.7,0.25,0.3"] and w.cover_button.isVisibleTo(w)

@@ -1,8 +1,8 @@
-## Interface: 120105, 16001
+## Interface: 120107, 16001
 ## Title: Linux WoW Recorder
-## Notes: Turns combat logging on in dungeons and raids, and notes level-ups and elites, for Linux WoW Recorder's clips.
+## Notes: Turns combat logging on in dungeons and raids, and notes moments (level-ups, duels, a key you press), for Linux WoW Recorder's clips.
 ## Author: Visner-org
-## Version: 2
+## Version: 4
 ## SavedVariables: LinuxWoWRecorderDB
 
 LinuxWoWRecorder.lua

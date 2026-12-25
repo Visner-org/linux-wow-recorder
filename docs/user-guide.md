@@ -174,7 +174,8 @@ steps:
 3. **Try it**: **Save and record a 5-second test**, then watch `test-recording.mkv` in the
    output folder. **Finish** sets up the recorder; it records while the app is open.
 
-Everything else is in Settings. A ⚠ marks a page with a problem.
+Everything else is in Settings. A ⚠ marks a page with a problem. The search box finds a
+setting's page; Ctrl+S saves, Ctrl+Page Up and Ctrl+Page Down switch pages.
 
 ### Command line
 
@@ -208,11 +209,25 @@ recording. Everything else is in the [config file](reference.md#config-file).
   one; the settings window shows which. On AMD and Intel under Wayland it needs
   gpu-screen-recorder's helper, which asks for your password once.
 
+### Covering the chat while recording
+
+Settings > What to record > **Cover chat while recording** puts boxes over your chat (or anything
+else, 8 at most) in the recording itself, so every clip is covered from the start. **Set
+boxes...** shows a frame of your newest clip: drag a box over each thing. They're black, or a
+picture of yours.
+
+- **It's for good**: what's under a box is never recorded.
+- The boxes stay in one spot. If you move your chat or change WoW's window size, set them again.
+- If the recorder can't draw them, it records without them and tells you.
+- Recording a monitor with an NVIDIA card leaves the mouse pointer out while this is on.
+
+For clips you already have, use [Hide chat](#hiding-the-chat).
+
 ### The WoW addon
 
 **Optional.** Install it if your logs miss keys or their start (clips never cut, "No combat
-log covers this session", or details saying "combat log began 1:04 late"), or for level-up
-and elite kill [moments](#moments).
+log covers this session", or details saying "combat log began 1:04 late"), or for the "save
+that" key and most [moments](#moments).
 
 Why it happens: logging addons turn logging on when you change zones. If you zone in before the
 key is in, the dungeon has no difficulty yet; putting the key in makes it Mythic+ with no zone
@@ -227,9 +242,14 @@ Logging) on in dungeons and raids:
 - at each boss pull and after each loading screen
 
 It also notes when you level up, and which mobs are elite or rare (from their nameplates, out
-in the world), in its saved variables. WoW writes them at logout or `/reload`.
+in the world), your duels, achievements, important quests, new mounts and legendary loot, in its
+saved variables. WoW writes them at logout or `/reload`.
 
-It never turns logging off and shows nothing. It works alongside other logging addons.
+**The "save that" key**: pick one in WoW's Options > Keybindings > AddOns, or type `/saveclip`.
+In the open world the moment gets a short clip once WoW is closed; in a dungeon or raid clip it's
+a mark on the timeline.
+
+It never turns logging off, and shows only a chat line when you save a moment. It works alongside other logging addons.
 
 Before you install it:
 
@@ -278,8 +298,15 @@ storage > **Moments**):
 
 - **Your deaths.**
 - **Level-ups** (needs [the addon](#the-wow-addon)).
-- **Elite and rare kills** in the open world, by you or your group (needs the addon; a mob
+- **Rare and world boss kills** in the open world, by you or your group (needs the addon; a mob
   counts once its nameplate was seen).
+- **Elite kills** in the open world, by you or your group (needs the addon; turn off if open-world
+  elite areas make too many clips).
+- **Your duels**, from the countdown to the end (needs the addon). Untested in the game so far:
+  please report it if one is missed.
+- **Achievements, important and legendary quests, new mounts, and legendary loot** (epics too in
+  Classic games); each needs the addon.
+- **Moments you save** with the addon's key: always, whatever is ticked.
 
 They're cut when WoW closes, since that's when WoW saves the addon's notes. Moments close
 together are one clip, like `2026-11-06 16-31-29 Death + Level 12 - Mulgore.mp4`. Deaths and
@@ -301,9 +328,9 @@ asks first while recording; what's recorded is saved).
 
 | Icon | Means |
 |---|---|
-| grey dot | waiting for WoW |
-| red dot | recording |
-| amber dot | cutting clips |
+| dull purple dot | waiting for WoW |
+| red-pink dot | recording |
+| yellow dot | cutting clips |
 | badge | something needs attention (hover) |
 | empty ring | the service isn't running |
 
@@ -329,7 +356,8 @@ tray icons. Without a tray, closing the window quits the app.
   means recording works, but something's off with the combat log (Advanced Combat Logging off,
   or a log version new to the app).
 - **The clips** as cards or a sortable table (the Table / Cards button). **Showing** filters
-  All, Completed or Abandoned; or search by dungeon.
+  All, Completed or Abandoned; **Sort** orders the cards (newest, oldest, longest, most
+  deaths); or search by dungeon.
 - **Keystones / Raids / Full sessions**: one clip per run, one per raid boss pull ("#3" is the
   third pull), or the whole recordings with every run on the timeline. Full recordings are kept
   3 days (Settings > Clips and storage > "Keep full recordings"); ☆ Keep keeps one forever. A
@@ -364,18 +392,29 @@ tray icons. Without a tray, closing the window quits the app.
   drag the ends, or press I and O. Right-click a pull, death or lust for "Make a highlight of
   this". **Save highlight** takes seconds; it may start a second or two early (nearest
   keyframe).
+- **Highlights for sharing**: pick a size (10, 25, 50 or 100 MB) to fit a chat's upload limit,
+  and **Tall** for an upright phone video of the middle of the screen. These are encoded again,
+  so they take a little longer; the longer the highlight, the smaller its picture.
+- **Tracks**: a volume slider for each sound track, on clips with more than one (WoW, your
+  microphone, another program picked in Settings > Sound). A highlight is saved with the volumes
+  you set.
+- **Compare**: watch two clips of the same boss or dungeon side by side, lined up at the pull,
+  the start or a boss. Pick two with Ctrl+click, or press the button on one and choose the other.
+  You hear one side at a time.
 - **Drawing**: the pencil (or D) pauses and lets you draw: pen, arrow, box, circle, text (1 to
   5), Ctrl+Z undoes. **Done** saves the picture beside the clip ("... 12m34s.png"); **Copy**
   puts it on the clipboard. "Keep clips" deletes pictures with their clip. For a clip in
   another folder, the picture goes to your clips folder.
 - **Keys**: space play/pause, arrows skip 5 s, I/O highlight start/end, C casts, D draw, F full
-  screen.
+  screen, Ctrl+F search (then Up/Down picks a clip), Ctrl+1 to 5 the tabs (Keystones to Full
+  sessions). The **?** under the video lists them.
 - **Player**: click the video to play or pause, double-click for full screen. The speed button
   steps 1x to 16x. Drag the bar under the timeline to resize the video.
 - **Buttons** beside the title: ☆ Keep (forever), open in your player, show in folder,
   [hide chat](#hiding-the-chat), [YouTube](#to-youtube), run `after_clips` again, and the trash
   (with its details and picture; restore from the trash to undo).
 - **Several at once**: Ctrl+click or Shift+click, then the trash or Delete.
+- **Theme**: Settings > Appearance: Vaporwave, six more colors, or your desktop's own.
 - **Less on screen**: Settings > Clips and storage > Clips window turns off Raids, Full
   sessions, Highlight, Hide chat and YouTube.
 
@@ -418,7 +457,9 @@ with `https://`; messages never ping anyone, even if a name in them has an @.
 ## Sending clips somewhere
 
 Set **After clips** (`after_clips`) to a command; it runs after each session with the new
-clips' paths as arguments, in the background. Its output goes to the service log. For example:
+clips' paths as arguments, in the background. Its output goes to the service log. If it fails
+(any exit code but 0) or is cut short, it gets the clips still in `clips/` again after the next
+session, for up to 7 days; "Keep clips" doesn't delete them meanwhile. For example:
 
 ```bash
 #!/bin/sh
@@ -519,7 +560,7 @@ The app writes only inside your output folder:
   `session_retention_days`; 0 means never), unless ☆ Kept. One whose clips couldn't be cut
   stays in `sessions/`, with a warning.
 - **Clips** stay until you delete them, unless you set "Keep clips" (`clip_retention_days`).
-  Kept clips are never deleted.
+  Kept clips are never deleted, nor ones your After clips command still has to take.
 - **Below 20 GB free** (`min_free_gb`) you get a warning; **below 5 GB** (`stop_below_gb`)
   recording stops and what was recorded is kept.
 

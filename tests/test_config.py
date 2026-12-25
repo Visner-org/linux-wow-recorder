@@ -133,7 +133,7 @@ def test_key_rules_and_moments_round_trip(tmp_path):
     cfg = config.from_dict(data)
     assert cfg.cut_after_runs and cfg.key_min_level == 0
     assert cfg.key_min_time_left is None and cfg.key_max_time_left is None
-    assert cfg.moments == ["death", "level", "elite"] and cfg.moment_seconds == 30
+    assert cfg.moments == list(config.MOMENTS) and cfg.moment_seconds == 30
     data["clips"].update(key_min_level=10, key_min_time_left=-5, key_max_time_left=2.5,
                          moments=["death"], cut_after_runs=False)
     path = tmp_path / "config.toml"
@@ -141,6 +141,16 @@ def test_key_rules_and_moments_round_trip(tmp_path):
     cfg = config.load(path)
     assert (cfg.key_min_level, cfg.key_min_time_left, cfg.key_max_time_left) == (10, -5, 2.5)
     assert cfg.moments == ["death"] and not cfg.cut_after_runs
+
+
+def test_the_old_elite_setting_keeps_rare_kills(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('[clips]\nmoments = ["death", "elite"]\n')
+    assert config.load(path).moments == ["death", "rare", "normal_elite"]
+    path.write_text('[clips]\nmoments = ["death", "rare", "elite"]\n')
+    assert config.load(path).moments == ["death", "rare", "normal_elite"]
+    path.write_text('[clips]\nmoments = ["rare"]\n')
+    assert config.load(path).moments == ["rare"]
 
 
 def test_a_moment_kind_the_app_doesnt_know_is_an_error(tmp_path):

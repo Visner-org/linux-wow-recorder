@@ -4,3 +4,4 @@ __pycache__/
 .pytest_cache/
 dist/
 build/
+src/linux_wow_recorder/cover/*.so

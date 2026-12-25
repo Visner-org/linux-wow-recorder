@@ -14,10 +14,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import addon
-from .combatlog import (RAIDS_ALL, Cast, Dispel, EnemyCast, Hit, Run, add_death_hits, combat_logs_between,
-                        count_special_mobs, drop_despawns, elite_kills, find_moments, find_runs, hits_before,
-                        log_notes, read_casts, read_hits, read_log_events)
+from . import addon, handoff
+from .combatlog import (RAIDS_ALL, RARE_KINDS, Cast, Dispel, EnemyCast, Hit, Run, add_death_hits,
+                        combat_logs_between, count_special_mobs, drop_despawns, elite_kills,
+                        find_moments, find_runs, hits_before, log_dirs, log_notes, read_casts,
+                        read_hits, read_log_events)
 from .config import STATE_DIR, Config
 from .detect import find_wow
 
@@ -65,10 +66,11 @@ LOG_IN_USE = 600
 
 
 def combat_logs(log_dir: Path | None) -> list[Path]:
-    """WoW's own combat logs, right in its Logs folder (not other addons' archives in it)."""
+    """WoW's own combat logs, right in its Logs folder and the other clients' beside it (not
+    other addons' archives in them)."""
     if not log_dir or not log_dir.is_dir():
         return []
-    return sorted(f for f in log_dir.glob("WoWCombatLog*.txt") if f.is_file())
+    return sorted(f for d in log_dirs(log_dir) for f in d.glob("WoWCombatLog*.txt") if f.is_file())
 
 
 def clearable_logs(log_dir: Path | None, pending: list[Path]) -> tuple[list[Path], int]:
@@ -462,6 +464,7 @@ def _move_done(cfg: Config, src: Path, details: dict | None = None):
     src.replace(done)
     if details is not None:
         write_sidecar(done, details)
+    sidecar_path(src).unlink(missing_ok=True)   # _note_cut's
 
 
 def session_details(rec_start: float, rec_end: float, runs: list[Run], recording: Path,
@@ -481,11 +484,33 @@ def session_details(rec_start: float, rec_end: float, runs: list[Run], recording
     }
 
 
-def process_recording(cfg: Config, src: Path, stop: threading.Event | None = None
+def _try_cut(cfg: Config, src: Path, rec_start: float, rec_end: float, run: Run, casts, notes
+             ) -> Path | None:
+    """cut_clip, with an error in it (a timeout, a full disk) as just one more clip that
+    couldn't be cut."""
+    try:
+        return cut_clip(cfg, src, rec_start, rec_end, run, casts, notes)
+    except Exception:
+        log.exception(f"Cutting {clip_name(run, rec_start, rec_end)} failed")
+        return None
+
+
+def _note_cut(src: Path, result: SessionResult):
+    """Writes the clips a recording gave into its details, for the next try: only what's
+    missing is cut then."""
+    if result.clips:
+        details = read_sidecar(src)
+        details["cut"] = [*details.get("cut", []), *(clip.name for _, clip in result.clips)]
+        write_sidecar(src, details)
+
+
+def process_recording(cfg: Config, src: Path, stop: threading.Event | None = None,
+                      on_cut: Callable[[list[Path]], None] = lambda clips: None
                       ) -> SessionResult:
     """Cuts one clip per dungeon run out of a recording, then moves it to processed/. If a
     clip fails, or stop is set between clips, the recording stays in sessions/ and is tried
-    again next time."""
+    again next time, for the clips it hasn't given yet. on_cut gets the clips before the
+    recording is marked as done with them."""
     if src.stat().st_size < MIN_RECORDING_BYTES:
         log.info(f"{src.name} is nearly empty (a failed start); moved to processed/.")
         _move_done(cfg, src)
@@ -500,9 +525,8 @@ def process_recording(cfg: Config, src: Path, stop: threading.Event | None = Non
     logs = combat_logs_between(cfg.combat_log_dir, rec_start, rec_end)
     if not logs:
         # Nothing to cut by; processed anyway, so it isn't retried after every session. Its
-        # level-ups can still be cut (cut_moments).
-        _move_done(cfg, src, session_details(rec_start, rec_end, [], src,
-                                             moments="level" in cfg.moments))
+        # level-ups and the addon's notes can still be cut (cut_moments).
+        _move_done(cfg, src, session_details(rec_start, rec_end, [], src, moments=True))
         keep = (f"for {cfg.session_retention_days} days" if cfg.session_retention_days
                 else "until you delete it")
         return SessionResult(src, problem="no_combat_log", detail=(
@@ -532,27 +556,36 @@ def process_recording(cfg: Config, src: Path, stop: threading.Event | None = Non
              "combat log.")
 
     result = SessionResult(src)
-    failed = 0
+    earlier = read_sidecar(src).get("cut", [])
+    failed, stopped = 0, False
     for run in runs:
         if stop is not None and stop.is_set():
             log.info(f"Stopping; the rest of {src.name} is cut next time.")
-            return result
+            stopped = True
+            break
         if not clip_window(cfg, rec_start, rec_end, run):
             log.info(f"{run.name} {run.label} is barely in this recording; skipped.")
             continue
-        clip = cut_clip(cfg, src, rec_start, rec_end, run, casts, notes)
+        if clip_name(run, rec_start, rec_end) in earlier:
+            continue
+        clip = _try_cut(cfg, src, rec_start, rec_end, run, casts, notes)
         if clip:
             result.clips.append((run, clip))
         else:
             failed += 1
+    if result.clips:
+        on_cut([clip for _, clip in result.clips])
+    if failed or stopped:
+        _note_cut(src, result)
     if failed:
         result.problem = "clip_failed"
         result.detail = (f"{failed} clip(s) from `{src.name}` couldn't be cut; "
                          "trying again after the next session.")
+    if failed or stopped:
         return result
 
-    _move_done(cfg, src, session_details(rec_start, rec_end, runs, src, casts,
-                                         moments=bool(cfg.moments)))
+    # Moments always wait: one saved with the addon's key is cut whatever the settings say.
+    _move_done(cfg, src, session_details(rec_start, rec_end, runs, src, casts, moments=True))
     return result
 
 
@@ -560,9 +593,10 @@ def process_recording(cfg: Config, src: Path, stop: threading.Event | None = Non
 MOMENTS_PENDING = "pending"
 
 
-def cut_moments(cfg: Config) -> list[SessionResult]:
-    """Cuts the moment clips (deaths, level-ups, elite kills) of the cut recordings that still
-    wait for them. Only once WoW is closed: the addon's level-ups and elites are saved then."""
+def cut_moments(cfg: Config, on_cut: Callable[[list[Path]], None] = lambda clips: None
+                ) -> list[SessionResult]:
+    """Cuts the moment clips (deaths, level-ups, elite kills, the addon's notes) of the cut
+    recordings that still wait for them. Only once WoW is closed: the addon's level-ups and elites are saved then."""
     results = []
     if not cfg.processed_dir.is_dir():
         return results
@@ -575,38 +609,56 @@ def cut_moments(cfg: Config) -> list[SessionResult]:
             waiting.append((f, details, rec))
     if not waiting:
         return results
-    levels, elites = addon.read_saved(cfg.combat_log_dir)
+    levels, elites, addon_notes = addon.read_saved(cfg.combat_log_dir)
     for f, details, rec in waiting:
         if rec is None:   # deleted meanwhile
             details.pop("moments", None)
             write_sidecar(f, details)
             continue
         try:
-            result = _cut_moments_of(cfg, rec, details, levels, elites)
+            result = _cut_moments_of(cfg, rec, details, levels, elites, addon_notes)
         except Exception:
             log.exception(f"Cutting the moments of {rec.name} failed")
             result = SessionResult(rec, problem="clip_failed",
                                    detail=f"Cutting moments from `{rec.name}` failed; see the log.")
+        if result.clips:
+            on_cut([clip for _, clip in result.clips])
         if not result.problem:
             details.pop("moments", None)
+            details.pop("cut", None)
             write_sidecar(f, details)
+        else:
+            _note_cut(rec, result)
         if result.clips or result.problem:
             results.append(result)
     return results
 
 
 def _cut_moments_of(cfg: Config, rec: Path, details: dict, levels: list[tuple[float, int]],
-                    elites: dict[int, str]) -> SessionResult:
+                    elites: dict[int, str], addon_notes: list[addon.Note]) -> SessionResult:
     rec_start = details["recording_start"]
     rec_end = rec_start + details["length"]
+    noted = [n for n in addon_notes if rec_start <= n.time <= rec_end
+             and (n.kind == addon.MARK or n.kind in cfg.moments)]
+    if not noted and not cfg.moments:
+        return SessionResult(rec)
     logs = combat_logs_between(cfg.combat_log_dir, rec_start, rec_end)
     events = list(read_log_events(logs)) if logs else []
     # Not inside any run or pull, clipped or not (a key the rules skipped, a short run)
     spans = [(r.start, r.end) for r in find_runs(events, 0, RAIDS_ALL)]
+    if noted:
+        _mark_clips(cfg, rec, noted)
+        details["marks"] = _marks(noted, rec_start, details["length"])   # Full sessions
+    wanted_elites = {n: k for n, k in elites.items()
+                     if (k in RARE_KINDS and "rare" in cfg.moments)
+                     or (k not in RARE_KINDS and "normal_elite" in cfg.moments)}
     moments = find_moments(
         events, cfg.moments, [lv for lv in levels if rec_start <= lv[0] <= rec_end],
-        elite_kills(logs, elites) if "elite" in cfg.moments else [], spans, cfg.moment_seconds)
-    moments = [m for m in moments if clip_window(cfg, rec_start, rec_end, m)]
+        elite_kills(logs, wanted_elites) if wanted_elites else [], spans, cfg.moment_seconds,
+        noted)
+    earlier = details.get("cut", [])   # by a try that couldn't cut them all
+    moments = [m for m in moments if clip_window(cfg, rec_start, rec_end, m)
+               and clip_name(m, rec_start, rec_end) not in earlier]
     result = SessionResult(rec)
     if not moments:
         return result
@@ -614,7 +666,7 @@ def _cut_moments_of(cfg: Config, rec: Path, details: dict, levels: list[tuple[fl
     casts = read_casts(logs) if logs else None
     add_death_hits(moments, logs)
     for m in moments:
-        clip = cut_clip(cfg, rec, rec_start, rec_end, m, casts, log_notes(logs))
+        clip = _try_cut(cfg, rec, rec_start, rec_end, m, casts, log_notes(logs))
         if clip:
             result.clips.append((m, clip))
         else:
@@ -623,13 +675,33 @@ def _cut_moments_of(cfg: Config, rec: Path, details: dict, levels: list[tuple[fl
     return result
 
 
+def _marks(notes: list[addon.Note], start: float, length: float) -> list[dict]:
+    """The addon's notes as a clip's "marks", with times from its start."""
+    return [{"kind": n.kind, "what": n.what, "at": round(n.time - start, 1)}
+            for n in notes if start <= n.time <= start + length]
+
+
+def _mark_clips(cfg: Config, rec: Path, notes: list[addon.Note]):
+    """Puts the addon's notes on the timelines of the run and pull clips cut from rec, which
+    were cut before WoW saved the notes."""
+    for f in cfg.clips_dir.glob("*.json"):
+        details = read_sidecar(f)
+        if details.get("recording") != rec.name or details.get("kind") == "moment" \
+                or not details.get("clip_start") or details.get("highlight"):
+            continue
+        marks = _marks(notes, details["clip_start"], details.get("clip_length") or 0)
+        if marks:
+            write_sidecar(f, {**details, "marks": marks})
+
+
 def process_pending(cfg: Config, stop: threading.Event | None = None,
                     in_use: Callable[[], Path | None] = lambda: None,
-                    wait: bool = True) -> list[SessionResult] | None:
+                    wait: bool = True, on_cut: Callable[[list[Path]], None] = lambda clips: None
+                    ) -> list[SessionResult] | None:
     """Cuts every waiting recording, oldest first. stop is checked between recordings (the
     rest wait for next time); in_use() names the recording being written now, which is
     skipped. One program cuts at a time: if another is cutting, this waits for it (or for
-    stop), or with wait False returns None."""
+    stop), or with wait False returns None. on_cut gets each recording's new clips."""
     CUT_LOCK.parent.mkdir(parents=True, exist_ok=True)
     with open(CUT_LOCK, "a") as lock:
         while True:
@@ -644,7 +716,7 @@ def process_pending(cfg: Config, stop: threading.Event | None = None,
                 if stop is None:
                     time.sleep(1)
         remove_stale_parts(cfg.clips_dir)
-        return _process_all(cfg, stop, in_use)
+        return _process_all(cfg, stop, in_use, on_cut)
 
 
 # A .part file nothing has written to for this long was left by a cut that was killed.
@@ -664,7 +736,8 @@ def remove_stale_parts(folder: Path):
 
 
 def _process_all(cfg: Config, stop: threading.Event | None,
-                 in_use: Callable[[], Path | None]) -> list[SessionResult]:
+                 in_use: Callable[[], Path | None],
+                 on_cut: Callable[[list[Path]], None]) -> list[SessionResult]:
     results = []
     for src in pending_recordings(cfg):
         if stop is not None and stop.is_set():
@@ -673,13 +746,13 @@ def _process_all(cfg: Config, stop: threading.Event | None,
         if src == in_use():
             continue
         try:
-            results.append(process_recording(cfg, src, stop))
+            results.append(process_recording(cfg, src, stop, on_cut))
         except Exception:
             log.exception(f"Processing {src.name} failed")
             results.append(SessionResult(src, problem="clip_failed",
                                          detail=f"Processing `{src.name}` failed; see the log."))
     if in_use() is None and not (stop is not None and stop.is_set()) and find_wow() is None:
-        results += cut_moments(cfg)
+        results += cut_moments(cfg, on_cut)
     return results
 
 
@@ -757,9 +830,11 @@ def stale_recordings(cfg: Config) -> list[Path]:
 
 def cleanup(cfg: Config) -> int:
     """Deletes cut recordings (processed/) and clips older than their retention, except those
-    marked keep. Recordings not cut yet (sessions/) are never deleted; see stale_recordings.
-    Returns the count (a video and its details, picture and drawings count as one)."""
+    marked keep or still waiting for the after_clips command. Recordings not cut yet (sessions/)
+    are never deleted; see stale_recordings. Returns the count (a video and its details, picture
+    and drawings count as one)."""
     deleted = 0
+    waiting = set(handoff.waiting())
     for folders, days in (((cfg.processed_dir,), cfg.session_retention_days),
                           ((cfg.clips_dir,), cfg.clip_retention_days)):
         if days <= 0:
@@ -776,7 +851,7 @@ def cleanup(cfg: Config) -> int:
                 try:
                     if not f.is_file() or f.stat().st_mtime >= cutoff:
                         continue
-                    if read_sidecar(f).get("keep"):
+                    if f in waiting or read_sidecar(f).get("keep"):
                         continue
                     log.info(f"Deleting {f.name} (older than {days} days)")
                     f.unlink()

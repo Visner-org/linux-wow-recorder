@@ -7,6 +7,7 @@ beside it (_forever_ next to _retail_); the service keeps installed copies up to
 import logging
 import re
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -112,13 +113,29 @@ def remove(log_dir: Path | None) -> Path | None:
 # In WoW's saved variables file (WTF/Account/<account>/SavedVariables/LinuxWoWRecorder.lua):
 # levels as "time:level" strings, elites as [npcID] = "classification".
 _LEVEL = re.compile(r'"(\d+):(\d+)"')
+# notes as "time;kind;start;text"
+_NOTE = re.compile(r'"(\d+);(\w+);(\d+);([^"\n]*)"')
 _ELITE = re.compile(r'\[(\d+)\]\s*=\s*"(\w+)"')
 
 
-def read_saved(log_dir: Path | None) -> tuple[list[tuple[float, int]], dict[int, str]]:
-    """What the addon noted, from every client and account: level-ups as (time, level), and
-    NPC ID -> classification ("elite", "rare", ...) of the elites seen. WoW writes the file at
-    logout or /reload."""
+@dataclass(frozen=True, order=True)
+class Note:
+    """Something the addon noted: a duel, a new mount, or a moment saved with its key."""
+    time: float
+    kind: str        # MARK, or a config.MOMENTS key: "duel", "achievement", "quest", ...
+    start: float     # when it began (a duel); the same as time otherwise
+    what: str        # "Duel won against Name"
+
+
+MARK = "mark"
+
+
+def read_saved(log_dir: Path | None
+               ) -> tuple[list[tuple[float, int]], dict[int, str], list[Note]]:
+    """What the addon noted, from every client and account: level-ups as (time, level), NPC ID
+    -> classification ("elite", "rare", ...) of the elites seen, and the notes. WoW writes the
+    file at logout or /reload."""
+    notes: set[Note] = set()
     levels: set[tuple[float, int]] = set()
     elites: dict[int, str] = {}
     for target in all_addons_dirs(log_dir):
@@ -128,10 +145,12 @@ def read_saved(log_dir: Path | None) -> tuple[list[tuple[float, int]], dict[int,
                 text = f.read_text(errors="replace")
             except OSError:
                 continue
+            notes.update(Note(float(t), kind, min(float(start), float(t)), what or "Moment")
+                         for t, kind, start, what in _NOTE.findall(text))
             head, _, tail = text.partition('["elites"]')
             if '["levels"]' in tail:   # either order
                 tail, _, more = tail.partition('["levels"]')
                 head += more
             levels.update((float(t), int(lvl)) for t, lvl in _LEVEL.findall(head))
             elites.update((int(n), kind) for n, kind in _ELITE.findall(tail))
-    return sorted(levels), elites
+    return sorted(levels), elites, sorted(notes)

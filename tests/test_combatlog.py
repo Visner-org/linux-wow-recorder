@@ -722,7 +722,7 @@ def test_moments_close_together_are_one_clip_and_none_inside_a_run():
     levels = [(T0 + 130, 12)]
     elites = [(T0 + 2010, "Bristleback Chief", "elite", T0 + 1960),   # a 50 s fight
               (T0 + 700, "Ingra Maloch", "elite", T0 + 690)]   # in a dungeon: every mob there is elite
-    runs = find_moments(events, ["death", "level", "elite"], levels, elites,
+    runs = find_moments(events, ["death", "level", "rare", "normal_elite"], levels, elites,
                         runs=[(T0 + 500, T0 + 900)])
     assert [(r.name, r.label, r.start - T0, r.end - T0) for r in runs] == [
         ("Death + Level 12", "Mulgore", 100, 130),
@@ -767,10 +767,10 @@ def test_a_completed_keys_end_is_spotted_in_raw_log_text():
 
 def test_a_string_of_kills_names_a_few_and_counts_the_rest():
     elites = [(T0 + 100 + 40 * i, f"Mob {i}", "elite", T0 + 95 + 40 * i) for i in range(6)]
-    [m] = find_moments([], ["elite"], elites=elites)
+    [m] = find_moments([], ["normal_elite"], elites=elites)
     assert m.name == "Elite: Mob 0 + Elite: Mob 1 + Elite: Mob 2 + 3 more"
     assert len(m.moments) == 6                          # the clip's details still have them all
-    [m] = find_moments([], ["elite"], elites=elites[:4])
+    [m] = find_moments([], ["normal_elite"], elites=elites[:4])
     assert m.name.count(" + ") == 3 and "more" not in m.name   # four fit: no "1 more"
 
 
@@ -905,3 +905,154 @@ def test_unknown_area_is_renamed_when_the_real_name_follows():
         zone(900, 0, "Undercity", 0),
     ])
     assert [r.name for r in runs] == ["Ruins of Lordaeron"]
+
+
+def test_back_to_back_runs_of_the_same_dungeon_split():
+    # Two Wailing Caverns runs 35 min apart with open-world zone changes on the same continent
+    # (inst=1) in between (11-22 WoW Forever log) must stay two runs, not one 3-hour run.
+    runs = find_runs([
+        zone(0, 43, "Wailing Caverns", 1),
+        (T0 + 100, "ENCOUNTER_START", ["585", "Lady Anacondra", "1", "5", "43"]),
+        (T0 + 130, "ENCOUNTER_END", ["585", "Lady Anacondra", "1", "5", "1", "30000"]),
+        zone(900, 1, "The Barrens", 0),
+        zone(1600, 1, "Mulgore", 0),         # same continent inst=1, >10 min after leaving
+        zone(2100, 1, "The Barrens", 0),
+        zone(3000, 43, "Wailing Caverns", 1),
+        (T0 + 3100, "ENCOUNTER_START", ["585", "Lady Anacondra", "1", "5", "43"]),
+        (T0 + 3130, "ENCOUNTER_END", ["585", "Lady Anacondra", "1", "5", "1", "30000"]),
+        zone(4000, 1, "The Barrens", 0),
+    ])
+    assert [(r.name, r.start - T0, r.end - T0, len(r.encounters)) for r in runs] == [
+        ("Wailing Caverns", 0, 900, 1),
+        ("Wailing Caverns", 3000, 4000, 1),
+    ]
+
+    # Even with no open-world zone changes at all between leaving and re-entering >10 min later.
+    runs = find_runs([
+        zone(0, 43, "Wailing Caverns", 1),
+        (T0 + 100, "ENCOUNTER_START", ["585", "Lady Anacondra", "1", "5", "43"]),
+        (T0 + 130, "ENCOUNTER_END", ["585", "Lady Anacondra", "1", "5", "1", "30000"]),
+        zone(900, 1, "The Barrens", 0),
+        zone(1700, 43, "Wailing Caverns", 1),
+        (T0 + 1800, "ENCOUNTER_START", ["585", "Lady Anacondra", "1", "5", "43"]),
+        (T0 + 1830, "ENCOUNTER_END", ["585", "Lady Anacondra", "1", "5", "1", "30000"]),
+        zone(2400, 1, "The Barrens", 0),
+    ])
+    assert [(r.start - T0, r.end - T0) for r in runs] == [(0, 900), (1700, 2400)]
+
+    # Fast reset (<10 min): stepping out, resetting, re-entering and pulling an already-killed boss.
+    runs = find_runs([
+        zone(0, 43, "Wailing Caverns", 1),
+        (T0 + 100, "ENCOUNTER_START", ["585", "Lady Anacondra", "1", "5", "43"]),
+        (T0 + 130, "ENCOUNTER_END", ["585", "Lady Anacondra", "1", "5", "1", "30000"]),
+        zone(900, 1, "The Barrens", 0),
+        zone(1020, 43, "Wailing Caverns", 1),
+        died(1050, "Player-1-AAA", "Tank-Realm-US"),
+        (T0 + 1100, "ENCOUNTER_START", ["585", "Lady Anacondra", "1", "5", "43"]),
+        (T0 + 1130, "ENCOUNTER_END", ["585", "Lady Anacondra", "1", "5", "1", "30000"]),
+        zone(1800, 1, "The Barrens", 0),
+    ])
+    assert [(r.start - T0, r.end - T0, len(r.deaths)) for r in runs] == [
+        (0, 900, 0), (1020, 1800, 1)]
+
+
+def test_dungeon_entered_without_instance_zone_change():
+    # Deadmines in WoW Forever (11-20): exterior cave logs ZONE_CHANGE,0,"The Deadmines",0 and
+    # no ZONE_CHANGE for inst=36 fires on crossing the portal; ENCOUNTER_START opens the visit.
+    runs = find_runs([
+        zone(0, 0, "Stranglethorn Vale", 0),
+        zone(50, 0, "The Deadmines", 0),
+        (T0 + 100, "ENCOUNTER_START", ["2741", "Rhahk'Zor", "1", "5", "36"]),
+        (T0 + 150, "ENCOUNTER_END", ["2741", "Rhahk'Zor", "1", "5", "1", "50000"]),
+        (T0 + 400, "ENCOUNTER_START", ["2747", "Edwin VanCleef", "1", "5", "36"]),
+        (T0 + 450, "ENCOUNTER_END", ["2747", "Edwin VanCleef", "1", "5", "1", "50000"]),
+        zone(600, 1, "The Barrens", 0),
+    ])
+    assert [(r.name, r.label, r.start - T0, r.end - T0, len(r.encounters)) for r in runs] == [
+        ("The Deadmines", "Normal", 100, 600, 2)]
+
+    # Logging started mid-dungeon with no prior ZONE_CHANGE falls back to "Dungeon".
+    runs = find_runs([
+        (T0 + 100, "ENCOUNTER_START", ["2741", "Rhahk'Zor", "1", "5", "36"]),
+        (T0 + 150, "ENCOUNTER_END", ["2741", "Rhahk'Zor", "1", "5", "1", "50000"]),
+        zone(500, 1, "The Barrens", 0),
+    ])
+    assert [(r.name, r.label) for r in runs] == [("Dungeon", "Normal")]
+
+
+def test_auto_shot_and_wand_shoot_are_skipped_and_outsider_kicks_ignored(tmp_path):
+    log = tmp_path / "WoWCombatLog-111926_120000.txt"
+    t = parse_log_time("10/8/2026 19:03:00.000-7")
+    outsider_kick = (
+        '10/8/2026 19:03:10.000-7  SPELL_INTERRUPT,Player-1-X,"Stranger-Realm-US",0x518,0x0,'
+        'Creature-0-1-2-3-100-A,"Caster",0xa48,0x0,47528,"Mind Freeze",0x10,1,"Earth Bolt",4\n'
+    )
+    log.write_text(
+        cast_line(1.0, "SPELL_CAST_START", 75, "Auto Shot")
+        + cast_line(1.2, "SPELL_CAST_START", 19434, "Aimed Shot")
+        + cast_line(1.4, "SPELL_CAST_SUCCESS", 75, "Auto Shot")
+        + cast_line(2.4, "SPELL_CAST_START", 75, "Auto Shot")       # must not mark Aimed Shot stopped
+        + cast_line(2.8, "SPELL_CAST_SUCCESS", 19434, "Aimed Shot")
+        + cast_line(2.8, "SPELL_CAST_SUCCESS", 75, "Auto Shot")
+        + cast_line(4.0, "SPELL_CAST_START", 5019, "Shoot")
+        + cast_line(4.5, "SPELL_CAST_SUCCESS", 5019, "Shoot")
+        + mob_line(9.0, "SPELL_CAST_START", 1, "Earth Bolt")
+        + outsider_kick
+    )
+    assert read_casts([log]) == [
+        Cast(t + 2.8, 19434, "Aimed Shot", "Me-Realm-US", 1.6, mine=True),
+        EnemyCast(t + 9.0, 1, "Earth Bolt", "Caster", result="stopped"),
+    ]
+
+
+def test_moments_merge_overlapping_elite_fights_split_rares_and_skip_unknown_area():
+    # Dying during an elite fight (11-19 Warlord Krom'zar) is one clip, not two overlapping clips.
+    events = [
+        zone(0, 1, "UNKNOWN AREA", 0),
+        zone(3, 1, "The Barrens", 0),
+        zone(50, 1, "UNKNOWN AREA", 0),
+        unit_died(106, "Player-1-A", "0x511"),
+    ]
+    elites = [
+        (T0 + 207, "Warlord Krom'zar", "elite", T0 + 100),   # started before the death, ended 101 s later
+        (T0 + 500, "Sister Rathtalon", "rareelite", T0 + 470),
+        (T0 + 700, "Kazzak", "worldboss", T0 + 650),
+    ]
+    runs = find_moments(events, ["death", "rare", "normal_elite"], elites=elites)
+    assert [(r.name, r.label, r.start - T0, r.end - T0) for r in runs] == [
+        ("Death + Elite: Warlord Krom'zar", "The Barrens", 100, 207),
+        ("Rare elite: Sister Rathtalon", "The Barrens", 470, 500),
+        ("World boss: Kazzak", "The Barrens", 650, 700),
+    ]
+    # Rare-only skips regular elites while keeping rares, rare elites and world bosses.
+    rare_only = find_moments(events, ["rare"], elites=elites)
+    assert [r.name for r in rare_only] == ["Rare elite: Sister Rathtalon", "World boss: Kazzak"]
+    # Elite-only skips rares.
+    elite_only = find_moments(events, ["normal_elite"], elites=elites)
+    assert [r.name for r in elite_only] == ["Elite: Warlord Krom'zar"]
+
+
+def test_logs_are_read_a_line_at_a_time(tmp_path, caplog):
+    from linux_wow_recorder import combatlog
+    log = tmp_path / "log.txt"
+    log.write_bytes(b'10/8/2026 19:03:12.345  AAA,"x, y",1\r\n10/8/2026 19:03:13.345  BBB,2\n'
+                    b'10/8/2026 19:03:14.345  AAA,"\xff",3\n')
+    rows = [(e, f) for _, e, f in combatlog._grep_events([log], "AAA")]
+    assert rows == [("AAA", ["x, y", "1"]), ("AAA", ["\ufffd", "3"])]
+    reader = combatlog._grep_events([log], "AAA")
+    next(reader)
+    reader.close()                      # stopping early is fine, and says nothing
+    assert list(combatlog._grep_events([log], "CCC")) == [] and not caplog.records
+    assert list(combatlog._grep_events([tmp_path / "gone.txt"], "AAA")) == []
+    assert "Couldn't read" in caplog.text
+
+
+def test_the_addons_notes_are_moments():
+    from linux_wow_recorder.addon import Note
+    notes = [Note(T0 + 100, "duel", T0 + 60, "Duel won against Bob"),
+             Note(T0 + 1000, "mark", T0 + 1000, "Saved moment"),
+             Note(T0 + 2000, "mount", T0 + 2000, "New mount: Invincible"),
+             Note(T0 + 3000, "mark", T0 + 3000, "Saved moment")]   # in a run: on its timeline
+    runs = find_moments([], ["duel"], runs=[(T0 + 2900, T0 + 3500)], notes=notes)
+    assert [(r.name, r.start - T0, r.end - T0) for r in runs] == [
+        ("Duel won against Bob", 60, 100), ("Saved moment", 1000, 1000)]

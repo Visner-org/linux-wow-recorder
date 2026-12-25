@@ -15,7 +15,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import detect, logs
+from . import cover, detect, logs
 from .config import STATE_DIR, WOW_SOUND, Config
 
 log = logging.getLogger(__name__)
@@ -102,13 +102,28 @@ class Recorder:
         self._log_read = 0   # how much of output_log capture_lost() has read
         self.capture: str | None = None   # this session's capture instead of cfg.capture
         self._streaming = False   # waiting_for_pick() has seen the stream start
+        self.covering = False     # this recording has the chat covered
+        self.no_cover = False     # the cover made the recorder fail: record without it
 
     @property
     def capture_mode(self) -> str:
         """What -w records: "portal", a monitor name or "screen"."""
         return self.capture or self.cfg.capture
 
-    def command(self, output: Path) -> list[str]:
+    @property
+    def uncovered(self) -> bool:
+        """True if the chat was to be covered but this recording can't."""
+        return self.cfg.cover and self.is_running() and not self.covering
+
+    def cover_failed(self) -> bool:
+        """True if the recorder crashed in a way the cover can cause (its drawing code gave up)."""
+        try:
+            return self.covering and self.output_log is not None and \
+                "Assertion" in self.output_log.read_text(errors="replace")
+        except OSError:
+            return False
+
+    def command(self, output: Path, extra: list[str] | None = None) -> list[str]:
         cfg = self.cfg
         cmd = [*cfg.recorder_command, "-w", self.capture_mode, "-f", str(cfg.fps)]
         if cfg.quality:
@@ -118,14 +133,41 @@ class Recorder:
         if self.capture_mode == "portal":
             # Remembers the screen-share permission, so it's asked only the first time.
             cmd += ["-restore-portal-session", "yes"]
+        if extra:
+            cmd += extra
+            if self.capture_mode != "portal" and "-cursor" not in cfg.extra_args and cover.nvidia():
+                # gpu-screen-recorder 6.2 crashes when it draws the pointer over a monitor
+                # with a plugin loaded, on NVIDIA.
+                cmd += ["-cursor", "no"]
         return [*cmd, *cfg.extra_args, "-o", str(output)]
 
     def start(self, output: Path) -> bool:
-        """Starts recording to output. True if the recorder is still running 3 s later; with
-        portal capture it may still be waiting for a pick then (waiting_for_pick)."""
+        """Starts recording to output, with the chat covered if it's to be; without if the
+        recorder can't do that. True if the recorder is still running 3 s later; with portal
+        capture it may still be waiting for a pick then (waiting_for_pick)."""
+        prepared = None
+        if self.cfg.cover and not self.no_cover:
+            STATE_DIR.mkdir(parents=True, exist_ok=True)
+            try:
+                prepared = cover.prepare(self.cfg)
+            except OSError as e:
+                log.warning(f"The chat can't be covered: {e}")
+        if self._start(output, prepared):
+            return True
+        if prepared is None or self.canceled():
+            return False
+        log.warning("Trying without covering the chat.")
+        if self._start(output, None):
+            self.no_cover = True
+            return True
+        return False
+
+    def _start(self, output: Path, prepared: tuple[list[str], dict[str, str]] | None) -> bool:
+        extra, env = prepared or ([], {})
+        self.covering = prepared is not None
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         output.parent.mkdir(parents=True, exist_ok=True)
-        cmd = self.command(output)
+        cmd = self.command(output, extra)
         log.info(f"Starting the recorder: {shlex.join(cmd)}")
         self.output_log = logs.new_session_log()
         self._log_read = 0
@@ -139,7 +181,7 @@ class Recorder:
                 # The desktop's display as it is now: the service may have started before it.
                 self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out,
                                              stderr=subprocess.STDOUT, start_new_session=True,
-                                             env={**os.environ, **detect.desktop_env()})
+                                             env={**os.environ, **detect.desktop_env(), **env})
             except OSError as e:
                 log.error(f"Couldn't start the recorder: {e}")
                 out.write(f"{e}\n".encode())

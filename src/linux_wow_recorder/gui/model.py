@@ -169,7 +169,8 @@ def newest_combat_log(folder: Path, max_depth: int = HINT_MAX_DEPTH,
 def _newest_log(folder: Path, max_depth: int = HINT_MAX_DEPTH, max_folders: int = HINT_MAX_FOLDERS
                 ) -> tuple[tuple[float, str, str] | None, bool]:
     """newest_combat_log, with the log's path after its name."""
-    newest, seen, todo = None, 0, [(folder, 0)]
+    newest, seen = None, 0
+    todo = [(d, 0) for d in reversed(combatlog.log_dirs(folder))]
     while todo:
         if seen >= max_folders:
             return newest, True
@@ -460,6 +461,31 @@ def matches(clip: ClipInfo, filter_key: str, search: str) -> bool:
     return search.lower() in f"{clip.dungeon} {clip.raid} {zone}".lower() if search else True
 
 
+# How the cards are ordered: the key is what the browser remembers.
+SORTS = {"newest": "Newest first", "oldest": "Oldest first", "longest": "Longest first",
+         "deaths": "Most deaths first"}
+
+
+def length_seconds(length: str) -> int:
+    """"24m52s" or "1h02m10s" in seconds; 0 when it isn't in that form."""
+    m = re.fullmatch(r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?", length or "")
+    if not m:
+        return 0
+    h, mi, sec = (int(g or 0) for g in m.groups())
+    return h * 3600 + mi * 60 + sec
+
+
+def sort_clips(clips: list[ClipInfo], how: str) -> list[ClipInfo]:
+    """The clips in the order how says (a key of SORTS); anything else is newest first."""
+    if how == "oldest":
+        return sorted(clips, key=lambda c: c.started)
+    if how == "longest":
+        return sorted(clips, key=lambda c: (-length_seconds(c.length), -c.started))
+    if how == "deaths":   # clips without a sidecar (deaths not known) last
+        return sorted(clips, key=lambda c: (c.deaths is None, -(c.deaths or 0), -c.started))
+    return sorted(clips, key=lambda c: -c.started)
+
+
 def mmss(seconds: float) -> str:
     m, s = divmod(int(max(0, seconds)), 60)
     return f"{m}:{s:02d}"
@@ -477,11 +503,41 @@ def short_name(name: str) -> str:
     return name.split("-")[0] if name else "?"
 
 
+def _moment_items(details: dict) -> list[tuple[float, str, str]]:
+    """(at, kind, what) of a moment clip's non-death moments (deaths come from details["deaths"]
+    with their hit recaps, unless that list is empty)."""
+    has_deaths = bool(details.get("deaths"))
+    items = []
+    for m in details.get("moments") or []:
+        if not isinstance(m, dict) or m.get("at") is None:
+            continue
+        kind = str(m.get("kind") or "elite")
+        if kind == "death" and has_deaths:
+            continue
+        items.append((float(m["at"]), kind, str(m.get("what") or "Moment")))
+    return items
+
+
+def _mark_items(details: dict) -> list[tuple[float, str, str]]:
+    """(at, kind, what) of what the WoW addon noted during a run or a full session: moments
+    saved with its key, achievements, loot, ..."""
+    return [(float(m["at"]), str(m.get("kind") or "mark"), str(m.get("what") or "Moment"))
+            for m in details.get("marks") or [] if isinstance(m, dict) and m.get("at") is not None]
+
+
 def markers(details: dict) -> list[Marker]:
     """Everything worth jumping to in a clip, in time order."""
     found = []
-    if details.get("run_offset") is not None:
-        found.append(Marker(details["run_offset"], "start", "Run starts"))
+    is_moment = details.get("kind") == "moment"
+    moments = _moment_items(details) if is_moment else []
+    offset = details.get("run_offset")
+    if offset is not None:
+        if not is_moment:
+            found.append(Marker(offset, "start", "Run starts"))
+        elif moments and any(at - offset > 1 for at, kind, _ in moments if kind != "death"):
+            found.append(Marker(offset, "start", "Fight starts"))
+    for at, kind, what in moments + _mark_items(details):
+        found.append(Marker(at, kind, what))
     for e in details.get("encounters", []):
         if e.get("end") is not None:
             found.append(Marker(e["start"], "pull", f"{e['name']} pulled"))
@@ -501,6 +557,9 @@ def markers(details: dict) -> list[Marker]:
 
 
 # ── The clip's timeline and event list ──
+
+# What the WoW addon notes: moments saved with its key, and the rest.
+NOTED = ("mark", "duel", "achievement", "quest", "mount", "loot")
 
 LEAD_IN = 3        # seconds of lead-up when jumping to an event
 DEATH_LEAD_IN = 6  # and to a death: what led to it
@@ -764,7 +823,7 @@ def highlight_around(kind: str, at: float, end: float | None, length: float) -> 
         start, stop = at - 5, length   # still going when the clip ends
     elif kind in ("kill", "wipe"):   # the moment itself
         start, stop = at - 20, at + 10
-    elif kind == "death":
+    elif kind in ("death", "level", "elite", *NOTED):
         start, stop = at - 15, at + 10
     else:   # a lust, the run's start
         start, stop = at - 5, at + 30
@@ -793,9 +852,16 @@ def event_rows(details: dict, best: dict | None = None) -> list[EventRow]:
     deaths and lusts during it and its kill or wipe; everything else on its own, in time order.
     best: the details of the run to compare its boss kills with (best_run's)."""
     rows: list[EventRow] = []
-    if details.get("run_offset") is not None:
-        rows.append(EventRow(details["run_offset"], "start", "Run starts"))
-    loose = [death_row(d) for d in details.get("deaths", [])]
+    is_moment = details.get("kind") == "moment"
+    moments = _moment_items(details) if is_moment else []
+    offset = details.get("run_offset")
+    if offset is not None:
+        if not is_moment:
+            rows.append(EventRow(offset, "start", "Run starts"))
+        elif moments and any(at - offset > 1 for at, kind, _ in moments if kind != "death"):
+            rows.append(EventRow(offset, "start", "Fight starts"))
+    loose = [EventRow(at, kind, what) for at, kind, what in moments + _mark_items(details)]
+    loose += [death_row(d) for d in details.get("deaths", [])]
     loose += [EventRow(l["at"], "lust", lust_text(l)) for l in details.get("lusts", [])]
     mine, theirs = boss_times(details), boss_times(best or {})
     for e in details.get("encounters", []):
@@ -852,6 +918,49 @@ def best_run(clip: ClipInfo, clips: list[ClipInfo]) -> ClipInfo | None:
               and c.result == "completed" and c.timer and c.level >= clip.level
               and c.details.get("encounters") and (run is None or c.details.get("run_start") != run)]
     return min(others, key=lambda c: c.timer, default=None)
+
+
+# ── Two clips side by side ──
+
+def comparable(clip: ClipInfo, clips: list[ClipInfo]) -> list[ClipInfo]:
+    """The clips worth watching beside this one, the newest first: pulls of the same boss, or
+    runs of the same dungeon. No copies or highlights."""
+    def whole(c):
+        return not (c.is_session or c.is_moment or c.highlight or c.chat_hidden or c.is_tale)
+    if not whole(clip):
+        return []
+    return sorted((c for c in clips if whole(c) and c.path != clip.path
+                   and c.dungeon == clip.dungeon and c.is_raid == clip.is_raid),
+                  key=lambda c: c.started, reverse=True)
+
+
+def compare_title(clip: ClipInfo) -> str:
+    """"Avanoxx, pull 3 · LFR Kill · Tue 12-22 19:03"."""
+    name = f"{clip.dungeon}, pull {clip.pull}" if clip.pull else \
+        f"{clip.dungeon} +{clip.level}" if clip.level else clip.dungeon
+    when = time.strftime("%a %m-%d %H:%M", time.localtime(clip.started))
+    return " · ".join(t for t in (name, clip.result_text, when) if t)
+
+
+def align_points(details: dict) -> dict[str, float]:
+    """The points a clip can be lined up at, by name: a pull, or a run's start and each boss's
+    first pull and kill."""
+    pulls = details.get("encounters") or []
+    if details.get("kind") == "raid" and pulls:
+        return {"The pull": pulls[0]["start"]}
+    points = {"The start": details.get("run_offset") or 0.0}
+    for e in pulls:
+        points.setdefault(f"{e['name']}: pull", e["start"])
+        if e.get("killed") and e.get("end") is not None:
+            points[f"{e['name']}: kill"] = e["end"]
+    return points
+
+
+def common_points(left: dict, right: dict) -> list[tuple[str, float, float]]:
+    """(name, time in the left clip, time in the right) of the points both have; their
+    beginnings when they have none."""
+    a, b = align_points(left), align_points(right)
+    return [(name, a[name], b[name]) for name in a if name in b] or [("The beginning", 0.0, 0.0)]
 
 
 def best_text(best: ClipInfo) -> str:
@@ -1164,6 +1273,7 @@ def shift_run(run: dict, by: float) -> dict:
                          for e in run.get("encounters", [])]
     out["deaths"] = [{**d, "at": moved(d["at"])} for d in run.get("deaths", [])]
     out["lusts"] = [{**lust, "at": moved(lust["at"])} for lust in run.get("lusts", [])]
+    out.pop("marks", None)   # the recording has its own
     return out
 
 
@@ -1192,6 +1302,7 @@ def session_info(path: Path, details: dict, clips: list[dict], cut: bool = True)
         "encounters": [e for r in runs for e in r.get("encounters", [])],
         "deaths": [d for r in runs for d in r.get("deaths", [])],
         "lusts": [lust for r in runs for lust in r.get("lusts", [])],
+        "marks": details.get("marks") or [],
         "keep": bool(details.get("keep")),
         "player": details.get("player"),
         "casters": details.get("casters") or [],
@@ -1226,7 +1337,7 @@ def session_highlight_base(details: dict, start: float, end: float, started: flo
     best = max(details.get("runs") or [], key=overlap, default=None)
     if best is None or overlap(best) <= 0:
         best = {"dungeon": "Highlight", "label": "", "result": "", "run_start": started + start}
-    return {**best, "casts": details.get("casts") or [], "spells": details.get("spells") or {},
+    return {**best, "marks": details.get("marks") or [], "casts": details.get("casts") or [], "spells": details.get("spells") or {},
             "player": details.get("player"), "casters": details.get("casters") or [],
             **_enemy_keys(details)}
 
@@ -1244,7 +1355,7 @@ def session_copy_details(clip: ClipInfo) -> dict:
     """The details of a copy of a full session (chat hidden), shaped like a session's."""
     d = clip.details
     return {"recording_start": clip.started, "length": d.get("clip_length"), "runs": d.get("runs", []),
-            "keep": False, "chat_hidden": True, "player": d.get("player"),
+            "marks": d.get("marks") or [], "keep": False, "chat_hidden": True, "player": d.get("player"),
             "casters": d.get("casters"), "casts": d.get("casts"), "spells": d.get("spells"),
             **_enemy_keys(d)}
 
@@ -1253,16 +1364,23 @@ def load_sessions(processed_dir: Path, sessions_dir: Path, clips_dir: Path, read
                   recording_now: str | None = None, min_bytes: int = 1_000_000) -> list[ClipInfo]:
     """Every full recording, newest first: the cut ones in processed/ and those still waiting in
     sessions/, but not the one being recorded or failed starts (under min_bytes)."""
-    by_recording: dict[str, list[dict]] = {}
-    if clips_dir.is_dir():
-        # The .json files, not the videos: a clip moved elsewhere leaves its details here.
-        for f in clips_dir.glob("*.json"):
-            try:
-                details = read_sidecar(f)
-            except (OSError, ValueError):
-                continue
-            if details.get("recording"):
-                by_recording.setdefault(details["recording"], []).append(details)
+    by_recording: dict[str, list[dict]] | None = None
+
+    def clips_of(name: str) -> list[dict]:
+        """The details of the clips cut from a recording. All clips' are read for the first one
+        asked about: there can be hundreds, and most recordings list their own runs."""
+        nonlocal by_recording
+        if by_recording is None:
+            by_recording = {}
+            # The .json files, not the videos: a clip moved elsewhere leaves its details here.
+            for f in clips_dir.glob("*.json") if clips_dir.is_dir() else ():
+                try:
+                    details = read_sidecar(f)
+                except (OSError, ValueError):
+                    continue
+                if details.get("recording"):
+                    by_recording.setdefault(details["recording"], []).append(details)
+        return by_recording.get(name, [])
     found = []
     for folder, cut in ((processed_dir, True), (sessions_dir, False)):
         if not folder.is_dir():
@@ -1273,8 +1391,9 @@ def load_sessions(processed_dir: Path, sessions_dir: Path, clips_dir: Path, read
             try:
                 if not f.is_file() or f.stat().st_size < min_bytes:
                     continue
-                info = session_info(f, read_sidecar(f) if cut else {},
-                                    by_recording.get(f.name, []), cut)
+                details = read_sidecar(f) if cut else {}
+                info = session_info(f, details, clips_of(f.name) if details.get("runs") is None
+                                    else [], cut)
             except (OSError, ValueError, TypeError, KeyError):
                 info = None
             if info:
@@ -1294,4 +1413,5 @@ def session_event_rows(details: dict) -> list[EventRow]:
         rows.append(EventRow(r.get("run_offset") or 0.0, "start",
                              f"{r['dungeon']} {r.get('label', '')}".strip()
                              + (f" pull {r['pull']}" if r.get("pull") else ""), detail, inner))
-    return rows
+    rows += [EventRow(at, kind, what) for at, kind, what in _mark_items(details)]
+    return sorted(rows, key=lambda r: r.at)

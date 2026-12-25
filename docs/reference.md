@@ -63,6 +63,9 @@ window shows that setting's default, and saving writes it.
 | `fps` | `30` | |
 | `quality` | `""` | `"medium"`, `"high"`, `"very_high"` or `"ultra"`; empty uses gpu-screen-recorder's default |
 | `audio` | `["wow"]` | one track per entry: `"wow"` is only WoW's own sound, `"default_output"` all desktop sound (WoW, Discord, music...), `"default_input"` the microphone; `"wow\|default_input"` mixes two into one track. `[]` records no sound. Anything else goes to gpu-screen-recorder's `-a` as it is, e.g. `"app:discord"`. |
+| `cover` | `false` | cover parts of the picture (your chat) while recording |
+| `cover_boxes` | `[]` | the parts: `"x,y,width,height"` each, as fractions of the picture, 8 at most; `"0,0.7,0.25,0.3"` is the bottom left |
+| `cover_picture` | `""` | a picture to cover them with; `""` = black |
 | `extra_args` | `[]` | passed to gpu-screen-recorder as they are, e.g. `["-k", "hevc"]` |
 
 ### `[clips]`
@@ -77,7 +80,7 @@ window shows that setting's default, and saving writes it.
 | `key_min_level` | `0` | Mythic+ keys below this level get no clip; 0 = all |
 | `key_min_time_left` | `""` | a completed key gets a clip only with at least this many minutes left on its timer; negative is over time (`-5` = up to 5 minutes over). `""` = no limit. Abandoned keys have no time left, so only the level applies to them |
 | `key_max_time_left` | `""` | the same, for the most time left |
-| `moments` | `["death", "level", "elite"]` | short clips outside dungeons and raid pulls: `"death"` (yours), `"level"` (level-ups) and `"elite"` (elite and rare kills in the open world). The last two need the WoW addon. `[]` = none |
+| `moments` | `["death", "level", "rare", "normal_elite"]` | short clips outside dungeons and raid pulls: `"death"` (yours), `"level"` (level-ups), `"rare"` (rare and world boss kills) and `"normal_elite"` (elite kills) in the open world, `"duel"`, `"achievement"`, `"quest"` (important and legendary ones), `"mount"` (new ones) and `"loot"` (legendary; epics too in Classic games). All but `"death"` need the WoW addon. `[]` = none, except moments saved with the addon's key |
 | `moment_seconds` | `30` | seconds of video kept either side of a moment; at least 5 |
 | `other_folders` | `[]` | folders on this computer the clip browser also lists clips from (only the desktop app reads it). A clip there whose `.json` stayed in `clips/` is matched to it by name, ignoring spaces, hyphens and punctuation, so a renamed copy still finds its details |
 
@@ -117,7 +120,7 @@ window shows that setting's default, and saving writes it.
 
 | Key | Default | |
 |---|---|---|
-| `after_clips` | `""` | a command run after each session (in the background), with the new clips' paths added as arguments. `~` is expanded in the program's path. It's split like a shell would, but not run through one, so pipes and `&&` need a script. |
+| `after_clips` | `""` | a command run after each session (in the background), with the new clips' paths added as arguments. If it fails or is cut short, it gets the clips still in `clips/` again after the next session, for up to 7 days. `~` is expanded in the program's path. It's split like a shell would, but not run through one, so pipes and `&&` need a script. |
 
 ### `[clips_window]`
 
@@ -251,7 +254,8 @@ over two recordings gets one clip from each, each with its own part).
 | `level` | the keystone level, or `null` without a key |
 | `result` | `"completed"`, `"abandoned"`, or the difficulty in lower case; a raid pull's `"kill"` or `"wipe"` |
 | `kind`, `raid`, `difficulty`, `pull` | a raid pull's only: `"raid"`, the raid's name, its difficulty (`"LFR"`, `"Normal"`, `"Heroic"`, `"Mythic"`, ...), and the pull's number on that boss and difficulty in the recording, from 1 |
-| `kind`, `zone`, `moments` | a moment clip's only: `"moment"`, the zone it happened in, and each moment as `{"kind", "what", "at"}`: `"death"`, `"level"` or `"elite"`; what happened (`"Death"`, `"Level 12"`, `"Elite: Bristleback Chief"`); and when. `dungeon` is what happened (`"Death + Level 12"`), `label` the zone, `result` `"moment"`, and `run_length` the clip's length |
+| `kind`, `zone`, `moments` | a moment clip's only: `"moment"`, the zone it happened in, and each moment as `{"kind", "what", "at"}`: `"death"`, `"level"`, `"elite"`, `"duel"`, `"achievement"`, `"quest"`, `"mount"`, `"loot"` or `"mark"` (saved with the addon's key); what happened (`"Death"`, `"Level 12"`, `"Elite: Bristleback Chief"`); and when. `dungeon` is what happened (`"Death + Level 12"`), `label` the zone, `result` `"moment"`, and `run_length` the clip's length |
+| `marks` | what the WoW addon noted during the clip, shaped like `moments`; added once WoW is closed, and only there when there is any |
 | `highlight`, `chat_hidden` | a copy's only: a highlight has `{"of", "start", "end", "length"}` (the clip it was cut from, where, and how long; `"session": true` if from a full recording); `chat_hidden` is `true` for a copy with the chat blacked out |
 | `run_start`, `run_end` | when the run started and ended |
 | `run_length` | the in-game timer for a completed key, the run's length otherwise |

@@ -2,6 +2,11 @@
 # For Fedora-based distros (Nobara, Fedora). Every dependency comes from the distro's repos, except
 # gpu-screen-recorder on plain Fedora: it's only recommended, so the Flatpak can stand in.
 %global debug_package %{nil}
+# The chat cover (cover-x86_64.so) is the one built file, and optional: on another computer the app
+# builds its own. The package stays noarch.
+%global _binaries_in_noarch_packages_terminate_build 0
+%global __requires_exclude_from /cover-[^/]*\\.so$
+%global __provides_exclude_from /cover-[^/]*\\.so$
 
 Name:           linux-wow-recorder
 Version:        %{app_version}
@@ -62,6 +67,47 @@ if [ "$1" -eq 0 ]; then
 fi
 
 %changelog
+* Tue Dec 22 2026 Linux WoW Recorder - 1.3.22-1
+- Fixes a rare freeze when pausing a clip
+
+* Tue Dec 22 2026 Linux WoW Recorder - 1.3.21-1
+- The tray icon has the app icon's colors
+
+* Tue Dec 22 2026 Linux WoW Recorder - 1.3.20-1
+- Cover your chat while recording, with black boxes or a picture
+- A "save that" key in the WoW addon, and clips of duels, achievements, quests, mounts and loot
+- Compare two clips of the same boss or dungeon side by side
+- Highlights that fit an upload limit, or upright for phones
+- A volume for each sound track
+
+* Tue Dec 22 2026 Linux WoW Recorder - 1.3.18-1
+- A failed or interrupted After clips command gets its clips again after the next session
+- Recording restarts after a crash once disk space is back, or while the screen-share dialog is open
+- When one clip can't be cut, the others are no longer cut and sent again
+- Less memory for big combat logs, and Full sessions opens faster
+
+* Sat Dec 19 2026 Linux WoW Recorder - 1.3.17-1
+- Themes: Settings > Appearance has seven colors, or your desktop's own
+- A new app icon
+
+* Sat Dec 19 2026 Linux WoW Recorder - 1.3.16-1
+- A new vaporwave look, the same on every desktop
+- Clips window: search, sort and settings share one row above the list
+
+* Fri Dec 18 2026 Linux WoW Recorder - 1.3.15-1
+- Clips window: a Sort button, keyboard shortcuts (Ctrl+F, Ctrl+1 to 5) and a ? that lists them
+- Kept clips show a gold star; Settings has a search box
+
+* Thu Dec 17 2026 Linux WoW Recorder - 1.3.14-1
+- Rare and world boss kills are clipped again with settings from before 1.3.13
+
+* Thu Dec 17 2026 Linux WoW Recorder - 1.3.13-1
+- Back-to-back runs of the same dungeon are no longer merged into one clip
+- Dungeons entered without a zone change (such as Deadmines in WoW Forever) are now clipped
+- Skips Auto Shot and wand Shoot in casts, fixing Hunter cast tracking, and ignores outsider kicks
+- Moments split rare/world boss kills from regular elites, stop overlapping, and show on the timeline
+- Adds Classic / WoW Forever major cooldowns, checks other WoW clients' logs in Settings, and updates the addon TOC
+
 * Fri Dec 04 2026 Linux WoW Recorder - 1.3.12-1
 - Talebound tales are cut as clips, with their own button in the clips window
 - WoW Forever runs are named for the dungeon, not "UNKNOWN AREA"

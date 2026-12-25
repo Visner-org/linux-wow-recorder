@@ -44,7 +44,7 @@ libfontconfig1 libdbus-1-3 libglib2.0-0t64 libpulse0` there).
   pictures or copies made there (a drawing or a chat-hidden copy of such a clip goes to
   `clips/`), no Keep, no retention; only that delete, when the user asks for it.
 - **Clips are never re-encoded.** ffmpeg stream-copies, so cutting takes seconds and loses
-  nothing. Only a Hide chat copy is, when the user asks for one.
+  nothing. Only copies the user asks for are: Hide chat, and a highlight with a size or Tall.
 
 ## How a session goes
 
@@ -93,13 +93,16 @@ daemon.run() loop, every poll_interval seconds
           key_wanted()                  the Mythic+ key rules (level, time left)
           cut_clip()                    ffmpeg -ss/-t stream copy → clips/<name>.mp4 + .json
           → processed/ + .json          the recording's details, for Full sessions (stays in
-                                        sessions/ if a cut failed: retried next time);
-                                        "moments": "pending" while moments are on
+                                        sessions/ if a cut failed: retried next time,
+                                        for the clips not in its .json's "cut");
+                                        "moments": "pending", always: the addon's
+                                        key may have saved one
         cut_moments()                 only with nothing recording and WoW closed (the addon's
                                       saved variables are written at logout): each processed
                                       recording still pending, see [Moments](#moments)
         report()                      Discord/Fluxer webhooks
-        run_hook() in a thread        after_clips
+        run_hook() in a thread        after_clips, on every clip it hasn't taken yet (handoff.py:
+                                      a failed or interrupted command gets them again)
         cleanup()                     retention: processed/ and clips/, never sessions/
         warn_stale()                  un-cut recordings past retention: logged, clip_failed once
       status.json: processing while cutting, unless a new session is recording
@@ -135,8 +138,12 @@ next time.
   instance. A START while a key is open abandons the old one.
 - **Dungeons without a key**: a `ZONE_CHANGE` into an instance whose difficulty is in
   `DUNGEON_DIFFICULTIES` opens a visit. Leaving it, then being somewhere else for 10 minutes,
-  closes it. Coming back (after a release or a disconnect) continues it. A visit counts only if
-  a boss was pulled, and isn't used when a key ran in it.
+  closes it (checked on every `ZONE_CHANGE`, including same-continent ones, and before resuming
+  a visit). Coming back (after a release or a disconnect) continues it; re-entering within 10
+  minutes after an instance reset and pulling an already-killed boss starts a new visit. An
+  `ENCOUNTER_START` in a dungeon difficulty without an open visit (e.g. Deadmines in WoW Forever,
+  where the exterior cave shares the name and no instance `ZONE_CHANGE` is logged) opens one too.
+  A visit counts only if a boss was pulled, and isn't used when a key ran in it.
   Talebound's tales (difficulty 240) work the same way. Its first tale, Red Hollow, logs no
   encounters, so it gets no clip.
 - **Inside a run**, counted only while the player is in its instance:
@@ -225,6 +232,10 @@ per moment clip, cut `moment_seconds` either side:
   never for a secret value. `elite_kills` greps those NPC IDs: a death counts once the group
   (source flags 0x7) damaged that GUID, or with a `PARTY_KILL`. Only at difficulty 0.
 
+- **Notes** (`addon.Note`): duels, achievements, quests, mounts, loot and the key's marks, saved
+  by the addon as `time;kind;start;text`. The kinds in `moments` make clips, `mark` always does.
+  Notes inside a run or pull go into its clip's `marks` instead (`clips._mark_clips`).
+
 None inside any run or pull (`find_runs` with no minimum, so a key the rules skipped too);
 moments 2 × `moment_seconds` apart or closer are one clip. `addon.read_saved` reads
 `WTF/Account/*/SavedVariables/LinuxWoWRecorder.lua` of every client with a regex, not a Lua
@@ -310,7 +321,7 @@ new, add it to `LUST_DEBUFFS`; without it, the lust isn't found at all.
 combat logging on in dungeons and raids at the moments zone-only
 loggers miss (Raider.IO checks on zone changes only, so a dungeon entered before it had a
 difficulty (0 in ZONE_CHANGE) and then keyed had no log for its first 72 s on 10-26). It never
-turns logging off, and saves level-ups and elite NPC IDs ([Moments](#moments)). It's opt-in:
+turns logging off, and saves level-ups, elite NPC IDs and notes ([Moments](#moments)). It's opt-in:
 only the user installs it (Settings asks first), since it leaves logging on and changes a CVar;
 `refresh` only updates copies that are there, and adds it to the other clients once it's in the
 combat log folder's. Its
@@ -338,6 +349,7 @@ launcher, which names the game in its arguments, are skipped. Add a new client's
 |---|---|
 | `detect.py` | finds a running WoW client in /proc |
 | `recorder.py` | starts and stops gpu-screen-recorder |
+| `cover/` | the boxes drawn over the recording: `cover.c`, a gpu-screen-recorder plugin (`-p`) built by `tools/build-cover.sh`, and what loads it. If it fails, recording goes on without it. |
 | `portal.py` | checks the screen-share service (xdg-desktop-portal) has ScreenCast; restarts it |
 | `combatlog.py` | finds dungeon runs, bosses, deaths and lusts in the combat log (`_RunFinder`: one method per event), the group's and the enemies' casts and dispels (`read_casts`), the hits before a death (`read_hits`), and moments (`find_moments`) |
 | `addon.py` | installs the WoW addon, reads its saved level-ups and elites |
@@ -345,8 +357,9 @@ launcher, which names the game in its arguments, are skipped. Add a new client's
 | `clips.py` | cuts recordings into clips with ffmpeg, writes the `.json` details, retention cleanup |
 | `keytimers.py` | each season dungeon's time limit, for Timed or Over time |
 | `forces.py` | each season dungeon's enemy forces, per NPC |
-| `highlight.py` | saves part of a clip as a clip of its own |
+| `highlight.py` | saves part of a clip as a clip of its own; fits it to a size or makes it tall |
 | `hidechat.py` | makes a copy of a clip with a black box over the chat |
+| `tracks.py` | a clip's sound tracks: their names, and mixing them at chosen volumes |
 | `live.py` | the newest frame of a recording still being written, for the preview |
 | `notify.py` | Discord or Fluxer webhooks (the same JSON) |
 | `updates.py` | the optional daily check for a new release on GitHub |
@@ -364,8 +377,11 @@ launcher, which names the game in its arguments, are skipped. Add a new client's
 | `gui/browser.py` | the clip browser: cards or table, player, timeline, events by boss |
 | `gui/draw.py` | drawing on a paused frame |
 | `gui/hidechat.py` | the Hide chat dialog: drag a box over the chat |
+| `gui/coverbox.py` | the boxes for covering the chat while recording |
+| `gui/mixer.py` | a volume per sound track; the extra tracks each have a player of their own |
+| `gui/compare.py` | two clips side by side |
 | `gui/overlay.py` | the big "THIS ONE" shown on a monitor picked in Settings |
-| `gui/theme.py` | colours for light and dark themes (timeline marks, status text) |
+| `gui/theme.py` | the themes: colours, style sheet, window background, icons |
 | `gui/desktop.py` | the autostart and app menu `.desktop` files |
 
 ### Desktop app notes
@@ -425,11 +441,17 @@ launcher, which names the game in its arguments, are skipped. Add a new client's
 - **Running commands**: settings and the tray run `python -m linux_wow_recorder <command>`
   (test-recorder, process) instead of calling the functions, so a slow command never blocks
   the window.
-- **Colours**: `gui/theme.py` picks each colour's light or dark value from the palette's window
-  colour, and windows set them again on `QEvent.PaletteChange`. The timeline's kill, death and
-  lust colours were checked as a set for colour-blind separation and contrast on Breeze's light
-  and dark windows; text colours are 4.5:1 on both. Text stays in the palette's text colours;
-  colour goes on marks beside it.
+- **Themes**: `gui/theme.py`, picked in Settings > Appearance and kept in `gui.ini`. Vaporwave
+  and its other colours (`_LOOKS`: a hue for the panels and four accents; a new line adds one)
+  look the same everywhere: Qt's Fusion style, a palette, a style sheet, a painted window
+  background and the app's own icons (`gui/icons/`). Desktop keeps the
+  desktop's style, colours and icons, and follows it when they change. `theme.switch` changes
+  every open window: each is a `theme.Themed`, and sets what the style sheet can't reach in its
+  `apply_theme`. Paint code asks `theme` for its colours every time. The tray icon always
+  follows the desktop (`theme.desktop_ink`), as it sits on the desktop's panel. In both, the
+  timeline's kill, death and lust colours were checked as a set for colour-blind separation,
+  and text is at least 4.5:1. Text stays in the palette's text colours; colour goes on marks
+  beside it.
 - **Clip browser**: cards (painted by `ClipCard`) or the table, remembered in `gui.ini` in the
   config folder. Missing pictures (clips cut before they existed) are made one at a time with
   `QProcess`. The timeline and the event list are worked out in `model.py` (`boss_spans`,
@@ -441,7 +463,7 @@ launcher, which names the game in its arguments, are skipped. Add a new client's
   timeline serve both; a recording without a `.json` (cut by 0.5.0 or earlier) gets its runs
   from its clips' details, moved by `shift_run`.
 - **Settings window**: pages in a sidebar (Folders and capture, Sound, Clips and storage,
-  Notifications, WoW addon, Advanced, About: the version, links and the GPL from the
+  Notifications, WoW addon, Advanced, Appearance, About: the version, links and the GPL from the
   installed package's `licenses/LICENSE`, via `model.license_text`); with no config file, the same pieces are a three-step setup
   (folders, what to record, a 5-second test). Each field has a check line under it
   (`model.field_checks`), and a page with a problem gets a ⚠ in the sidebar; an empty needed
@@ -519,16 +541,18 @@ them has a graphics card, so nothing was recorded; recording is only proven on N
 - Recording on anything but Nobara: every distro above was checked without a graphics card.
 - SteamOS Game Mode: whether the screen-share dialog or the root helper work there.
 - A native openSUSE package (its package names differ from Fedora's, so it'd be its own spec).
-- On COSMIC the app draws with Qt's own light style, not COSMIC's colours.
 
 - Choosing the encoder GPU on machines with two GPUs.
-- Checked against real logs: Classic, WoW Forever, dungeons without a key (Mythic 0, Heroic),
+- Checked against real logs: Classic, dungeons without a key on retail (Mythic 0, Heroic),
   raids. Retail Mythic+ was checked on a month of logs (130 keys): deaths, lusts, wipes and
-  restarted keys; see [Real combat logs in the tests](#real-combat-logs-in-the-tests).
+  restarted keys; see [Real combat logs in the tests](#real-combat-logs-in-the-tests). WoW
+  Forever was checked on a month of logs (39 logs, 455 MB): Normal dungeons, Deadmines's
+  missing `ZONE_CHANGE`, back-to-back runs, `Auto Shot` / wand `Shoot`, death recaps, kicks,
+  dispels and moments.
 - The gpu-screen-recorder Flatpak: stopping it relies on `flatpak run` passing SIGINT on.
 - The output format of `--list-capture-options` that the settings window parses.
-- "Only WoW's sound" on retail is checked: `--list-application-audio` lists the game as
-  `World of Warcraft`, not its .exe, and recordings asking for `app:WoW.exe` alone were silent
-  (October 12, 2026). The recorder asks for both names, and gpu-screen-recorder picks the sound
-  up when the game opens it after the recording started. Not checked: Classic and other
+- "Only WoW's sound" on retail and WoW Forever is checked: `--list-application-audio` lists
+  both as `World of Warcraft`, not their .exe, and recordings asking for `app:WoW.exe` alone
+  were silent (October 12, 2026). The recorder asks for both names, and gpu-screen-recorder
+  picks the sound up when the game opens it after the recording started. Not checked: Classic
   clients' names. The service logs the list 90 s into each session and warns if WoW isn't in it.

@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import APP_TITLE, __version__, addon, logs, portal, service, state
+from . import APP_TITLE, __version__, addon, handoff, logs, portal, service, state
 from .clips import (SessionResult, cleanup, free_gb, new_recording_path, process_pending,
                     stale_recordings)
 from .combatlog import (KEY_DONE, combat_logs_between, last_event_time, log_opened,
@@ -71,6 +71,8 @@ OUTPUT_PROBLEM = "Not recording: the output folder isn't there (drive not mounte
 PORTAL_PROBLEM = "Not recording: screen sharing isn't working. Try logging out and back in."
 # ... it's asked again this often, and recording starts once it works.
 PORTAL_RECHECK = 30
+# While recording without the cover that was asked for (recorder.uncovered).
+COVER_PROBLEM = "Recording, but your chat isn't covered."
 
 
 @dataclass
@@ -83,8 +85,9 @@ class Session:
     declined: bool = False       # the screen-share dialog was closed; no new one by itself
     alerted: bool = False        # recording_failed already sent this session
     disk_warned: bool = False
-    disk_stopped: bool = False   # stopped for low disk space; not restarted this session
+    disk_stopped: bool = False   # stopped for low disk space; not restarted by itself
     no_output: bool = False      # the output folder is gone; recording starts when it's back
+    cover_told: bool = False     # the "chat isn't covered" message was sent
     no_portal: bool = False      # screen sharing is broken; recording starts when it works
     portal_checked: float = 0.0  # when it was last asked about, while broken
     portal_restarted: bool = False   # the screen-share service was restarted this session
@@ -153,6 +156,7 @@ class Daemon:
         self._cut_again = False   # a session ended while cutting: go round once more
         self._stale_warned: set[str] = set()   # un-cut recordings past retention, told once
         self._hooks: list[threading.Thread] = []   # after_clips commands still running
+        self._handing: set[Path] = set()   # the clips those commands have now
         # A newer version installed under the service: it restarts into it once nothing is going
         # on (no session, no cutting, no after_clips), so a recording is never cut short.
         self.updates = service.UpdateWatch()
@@ -268,6 +272,7 @@ class Daemon:
         state.carry_requests(s.start, pid)
         self.recorder.game_exe = exe
         self.recorder.capture = None   # "Record monitor instead" was for the session before
+        self.recorder.no_cover = False
         self.status.update(flavor=flavor, session_start=s.start, wow_pid=pid, problem=None,
                            monitor_switch=False, cut_waiting=False)
         s.repicked = state.repick_requested(s.start)   # already done by the run before
@@ -328,6 +333,7 @@ class Daemon:
                                f"🛑 Only **{free:.1f} GB** free in the output folder: "
                                "this session isn't being recorded.")
             return
+        s.disk_stopped = False   # there's room again: a recorder that dies is restarted
         if self.recorder.start(new_recording_path(cfg)):
             self.status.update(free_gb=round(free, 1), capture=self.recorder.capture_mode)
             s.picking = self.recorder.waiting_for_pick()
@@ -337,6 +343,7 @@ class Daemon:
             else:
                 self.status.update(state=state.RECORDING, recording_file=str(self.recorder.file),
                                    picking=False)
+                self.check_cover()
                 self.announce()
             return
         if self.recorder.canceled():
@@ -347,6 +354,17 @@ class Daemon:
         if not s.alerted:
             s.alerted = True
             self.notifier.send("recording_failed", f"⚠️ **The recorder didn't start.** {SEE_LOG}")
+
+    def check_cover(self):
+        """Once recording: says so if the chat was to be covered and isn't."""
+        if not self.recorder.uncovered:
+            return
+        self.status.update(problem=COVER_PROBLEM)
+        if not self.session.cover_told:
+            self.session.cover_told = True
+            log.warning("Recording without the chat covered.")
+            self.notifier.send("recording_failed", "⚠️ **Your chat isn't covered** in this "
+                               f"recording. {SEE_LOG}")
 
     def portal_ready(self) -> bool:
         """With portal capture: True if the screen-share service can record. If it can't, it's
@@ -426,6 +444,9 @@ class Daemon:
         tail = self.recorder.log_tail()
         log.warning(f"The recorder isn't running; new recording (try {s.restarts}). "
                     f"Its last output:\n{tail}")
+        if self.recorder.cover_failed() or (self.recorder.covering and s.restarts >= 2):
+            log.warning("The chat cover may have caused it; recording without it.")
+            self.recorder.no_cover = True
         self.recorder.stop()   # forgets the dead one
         if not s.alerted:
             s.alerted = True
@@ -454,6 +475,7 @@ class Daemon:
         recording. Not while the screen-share dialog waits: that problem stays up."""
         if self.recorder.is_running() and not self.session.picking:
             self.status.update(problem=None)
+            self.check_cover()
 
     def output_missing(self):
         """The output folder is gone: nothing is recorded until it's back (check_session looks
@@ -473,7 +495,8 @@ class Daemon:
     def check_pick(self) -> bool:
         """While the screen-share dialog waits: True until a pick starts the recording. Closing
         the dialog without a pick ends the recorder; this session then isn't recorded, rather
-        than the dialog coming back again and again."""
+        than the dialog coming back again and again. A recorder that died by itself meanwhile is
+        restarted (check_session), but the dialog comes back only a few times."""
         s = self.session
         if not s.picking:
             return False
@@ -484,7 +507,12 @@ class Daemon:
             log.info(f"Picked; recording to {self.recorder.file}")
             self.status.update(state=state.RECORDING, recording_file=str(self.recorder.file),
                                picking=False, problem=None)
+            self.check_cover()
             self.announce()
+            return False
+        if not self.recorder.canceled() and s.restarts < MAX_RESTARTS:
+            log.warning("The recorder stopped while the screen-share dialog was open.")
+            self.status.update(picking=False)
             return False
         self.not_picked()
         return True
@@ -690,6 +718,7 @@ class Daemon:
                 s.log_missing = False
                 if self.status.data.get("problem") == NO_LOG_PROBLEM:
                     self.status.update(problem=None)
+                    self.check_cover()
             return
         if s.log_missing or now - s.start < LOG_CHECK_AFTER:
             return
@@ -798,7 +827,8 @@ class Daemon:
         the cutter thread (start_cutting)."""
         self._set_idle_state(state.PROCESSING)
         # The recording of a session started meanwhile is still being written: not that one.
-        results = process_pending(self.cfg, self._stop, lambda: self.recorder.file)
+        results = process_pending(self.cfg, self._stop, lambda: self.recorder.file,
+                                  on_cut=self.clips_cut)
         if results:
             self.status.update(last_session={
                 "end": time.time(),
@@ -806,19 +836,41 @@ class Daemon:
                 "problems": [r.detail for r in results if r.problem],
             })
         self.report(results)
-        clips = [clip for r in results for _, clip in r.clips]
-        if self.cfg.after_clips and clips:
-            # In the background: an upload can take hours, and WoW may be started again
-            # meanwhile. Retention can't touch the new clips, so cleanup can go ahead.
-            hook = threading.Thread(target=self.run_hook, args=(clips,), daemon=True)
-            with self._lock:
-                self._hooks.append(hook)   # a restart for an update waits for it
-            hook.start()
+        self.hand_over()
         deleted = cleanup(self.cfg)
         if deleted:
             self.notifier.send("cleanup", f"🧹 Deleted **{deleted}** old file(s) from the "
                                           "output folder.")
         self.warn_stale()
+
+    def clips_cut(self, clips: list[Path]):
+        """Clips were just cut: they wait for the after_clips command from now on, so stopping the
+        service before or while it runs doesn't lose them."""
+        if self.cfg.after_clips:
+            try:
+                handoff.add(clips)
+            except OSError as e:
+                log.error(f"Couldn't note the clips for the after_clips hook: {e}")
+
+    def hand_over(self):
+        """Runs the after_clips command on the clips waiting for it: the new ones, and those it
+        failed on or was stopped at before."""
+        if not self.cfg.after_clips:
+            handoff.clear()
+            return
+        if self._stop.is_set():
+            return   # next time
+        waiting = handoff.waiting()
+        with self._lock:
+            clips = [c for c in waiting if c not in self._handing]
+            if not clips:
+                return
+            # In the background: an upload can take hours, and WoW may be started again
+            # meanwhile. cleanup() leaves waiting clips alone, so it can go ahead.
+            hook = threading.Thread(target=self.run_hook, args=(clips,), daemon=True)
+            self._handing.update(clips)
+            self._hooks.append(hook)   # a restart for an update waits for it
+        hook.start()
 
     def warn_stale(self):
         """Recordings whose clips still couldn't be cut, past their retention: kept, and the
@@ -868,6 +920,20 @@ class Daemon:
             output, failed = str(e), True
         if output:
             log.info(f"Hook output:\n{output}")
+        try:
+            if not failed:
+                handoff.done(clips)
+            elif self._stop.is_set():
+                log.info("The after_clips hook was stopped; it gets these clips again next time.")
+                return
+            elif old := handoff.give_up(clips):
+                log.warning(f"The after_clips hook won't get {len(old)} old clip(s) again.")
+        except OSError as e:
+            log.error(f"Couldn't note what the after_clips hook did: {e}")
+        finally:
+            with self._lock:
+                self._handing.difference_update(clips)
         if failed:
-            log.error("The after_clips hook failed.")
+            log.error("The after_clips hook failed; it gets the clips still in clips/ again after "
+                      "the next session.")
             self.notifier.send("hook_failed", f"❌ **The after_clips command failed.** {SEE_LOG}")

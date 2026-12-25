@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds dist/linux-wow-recorder_<version>-<revision>_all.deb for Ubuntu and Debian.
 # The package is put together inside an Ubuntu container, so it builds on any distro.
-# Needs uv and podman (or docker). Run from anywhere: ./packaging/build-deb.sh
+# Needs uv, gcc and podman (or docker). Run from anywhere: ./packaging/build-deb.sh
 #   DEB_REVISION=2 ./packaging/build-deb.sh     packaging-only change (0.8.5-2)
 #   DEB_IMAGE=ubuntu:26.04                      the release it's built in (the default)
 set -euo pipefail
@@ -14,6 +14,7 @@ engine=$(command -v podman || command -v docker || true)
 [ -n "$engine" ] || { echo "Needs podman or docker." >&2; exit 1; }
 
 rm -f dist/*.whl
+tools/build-cover.sh
 uv build --wheel --out-dir dist
 wheel=dist/linux_wow_recorder-$version-py3-none-any.whl
 

@@ -79,6 +79,18 @@ def test_combat_log_hint_looks_in_subfolders_but_not_everywhere(tmp_path):
         (home / f"d{i}").mkdir(parents=True)
     assert model.newest_combat_log(home, max_folders=5) == (None, True)
 
+    # Sibling WoW clients (_forever_/Logs beside _retail_/Logs) are checked too.
+    retail = tmp_path / "wow" / "_retail_" / "Logs"
+    forever = tmp_path / "wow" / "_forever_" / "Logs"
+    retail.mkdir(parents=True)
+    forever.mkdir(parents=True)
+    r_log = retail / "WoWCombatLog-1.txt"
+    f_log = forever / "WoWCombatLog-2.txt"
+    for f, t in ((r_log, NOW - 86400), (f_log, NOW - 30)):
+        f.write_text("x")
+        os.utime(f, (t, t))
+    assert model.newest_combat_log(retail) == ((NOW - 30, f_log.name), False)
+
 
 def test_clip_info_from_sidecar_and_from_name(tmp_path):
     from linux_wow_recorder.clips import read_sidecar, write_sidecar
@@ -342,6 +354,14 @@ def test_load_sessions(tmp_path):
         ("2026-10-12_20-00-00.mkv", "uncut", "Not cut yet"),
         ("2026-10-10_20-00-00.mkv", "session", "Session")]
     assert found[0].deaths is None and found[1].deaths == 0
+
+    # A cut recording lists its own runs: the clips' details aren't read for it.
+    (sessions / "2026-10-12_20-00-00.mkv").unlink()
+    (clips / "a.json").write_text("{}")
+    asked = []
+    model.load_sessions(processed, sessions, clips, lambda p: asked.append(p.name) or read(p),
+                        str(sessions / "2026-10-12_21-00-00.mkv"), min_bytes=1000)
+    assert asked == ["2026-10-10_20-00-00.mkv"]
 
 
 def test_clips_moved_to_another_folder(tmp_path):
@@ -677,3 +697,86 @@ def test_a_stopped_cast_of_the_groups():
     stopped, done = model.casts(details)
     assert (stopped.result, stopped.cast, done.result, done.cast) == ("stopped", None, "", 2.5)
     assert model.cast_text(stopped) == "0:05  Me: Fireball (didn't finish)"
+
+
+def test_moment_clips_show_their_events_and_markers():
+    # A level-up + elite kill + death moment: death comes from details["deaths"] (with hits),
+    # level and elite come from details["moments"], and Fight starts marks an earlier fight start.
+    details = {
+        "kind": "moment",
+        "run_offset": 30.0,
+        "deaths": [{"name": "Me-Realm-Normal-US", "at": 36.0,
+                    "hits": [{"at": 0.0, "by": "Boss", "spell": "Melee", "amount": 100, "killing": True}]}],
+        "moments": [
+            {"kind": "death", "what": "Death", "at": 36.0},
+            {"kind": "level", "what": "Level 20", "at": 50.0},
+            {"kind": "elite", "what": "Rare elite: Sister Rathtalon", "at": 90.0},
+        ],
+    }
+    assert [(m.at, m.kind, m.text) for m in model.markers(details)] == [
+        (30.0, "start", "Fight starts"),
+        (36.0, "death", "Me died: Melee (Boss), 100"),
+        (50.0, "level", "Level 20"),
+        (90.0, "elite", "Rare elite: Sister Rathtalon"),
+    ]
+    assert [(r.at, r.kind, r.text) for r in model.event_rows(details)] == [
+        (30.0, "start", "Fight starts"),
+        (36.0, "death", "Me died"),
+        (50.0, "level", "Level 20"),
+        (90.0, "elite", "Rare elite: Sister Rathtalon"),
+    ]
+    # A pure level-up at run_offset doesn't add a redundant "Fight starts" row.
+    lvl_only = {"kind": "moment", "run_offset": 30.0,
+                "moments": [{"kind": "level", "what": "Level 30", "at": 30.0}]}
+    assert [(r.at, r.kind, r.text) for r in model.event_rows(lvl_only)] == [(30.0, "level", "Level 30")]
+
+
+def _clip(started, length, deaths=None):
+    return model.ClipInfo(Path(f"/x/{started}.mp4"), started, "Dungeon", 10, "+10 Completed",
+                          "completed", length, deaths=deaths)
+
+
+def test_length_seconds():
+    assert model.length_seconds("24m52s") == 24 * 60 + 52
+    assert model.length_seconds("1h02m10s") == 3730
+    assert model.length_seconds("") == 0 and model.length_seconds("odd") == 0
+
+
+def test_sort_clips():
+    a, b, c = _clip(1, "10m00s", 5), _clip(2, "30m00s", None), _clip(3, "20m00s", 9)
+    pick = lambda how: [x.started for x in model.sort_clips([a, b, c], how)]  # noqa: E731
+    assert pick("newest") == [3, 2, 1] and pick("anything") == [3, 2, 1]
+    assert pick("oldest") == [1, 2, 3]
+    assert pick("longest") == [2, 3, 1]
+    assert pick("deaths") == [3, 1, 2]   # the one with no deaths known is last
+
+
+def test_clips_to_compare_and_where_they_line_up():
+    def info(name, started, **details):
+        return model.clip_info(Path(name), {"run_start": started, "dungeon": "Vexie", "kind": "raid",
+                                            "result": "wipe", "raid": "Undermine", **details})
+    pulls = [{"name": "Vexie", "start": 12.0, "end": 90.0, "killed": True}]
+    one = info("1.mp4", 1.0, encounters=pulls)
+    two = info("2.mp4", 2.0, encounters=[{**pulls[0], "start": 10.0}])
+    three = info("3.mp4", 3.0)
+    others = [info("4.mp4", 4.0, dungeon="Cauldron"), info("5.mp4", 5.0, chat_hidden=True),
+              info("6.mp4", 6.0, highlight={"start": 0, "end": 5, "of": "1.mp4"}),
+              info("7.mp4", 7.0, kind=None)]
+    assert model.comparable(one, [one, two, three, *others]) == [three, two]
+    assert model.common_points(one.details, two.details) == [("The pull", 12.0, 10.0)]
+    assert model.common_points(one.details, three.details) == [("The beginning", 0.0, 0.0)]
+    key = {"run_offset": 5.0, "encounters": [{**pulls[0], "end": 50.0, "killed": False},
+                                             {**pulls[0], "start": 60.0}]}
+    assert model.align_points(key) == {"The start": 5.0, "Vexie: pull": 12.0, "Vexie: kill": 90.0}
+
+
+def test_marks_show_on_the_timeline_and_in_the_events():
+    mark = {"kind": "mark", "what": "Saved moment", "at": 40.0}
+    details = {"run_offset": 5.0, "marks": [mark], "encounters": [
+        {"name": "Vexie", "start": 12.0, "end": 90.0, "killed": True}]}
+    assert ("mark", 40.0) in [(m.kind, m.at) for m in model.markers(details)]
+    [_, boss] = model.event_rows(details)
+    assert [c.kind for c in boss.children] == ["mark", "kill"]
+    session = {"runs": [{"dungeon": "Ara-Kara", "run_offset": 100.0}], "marks": [mark]}
+    assert [r.kind for r in model.session_event_rows(session)] == ["mark", "start"]
+    assert model.highlight_around("mark", 40.0, None, 500.0) == (25.0, 50.0)

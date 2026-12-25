@@ -1,0 +1,5 @@
+<Bindings>
+	<Binding name="LINUXWOWRECORDER_MARK" category="ADDONS">
+		LinuxWoWRecorder_Mark()
+	</Binding>
+</Bindings>

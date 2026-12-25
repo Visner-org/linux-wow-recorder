@@ -11,25 +11,25 @@ from pathlib import Path
 
 from PySide6.QtCore import (QElapsedTimer, QEvent, QFile, QFileSystemWatcher, QLineF, QPoint, QPointF, QProcess,
                             QRect, QRectF, QSettings, QSize, Qt, QTimer, QUrl, Signal)
-from PySide6.QtGui import (QColor, QDesktopServices, QFont, QGuiApplication, QIcon, QKeySequence,
-                           QPainter, QPainterPath, QPen, QPixmap, QShortcut)
-from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtGui import (QColor, QDesktopServices, QFont, QGuiApplication, QIcon, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut)
+from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QFrame, QGroupBox, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFrame, QGroupBox, QHBoxLayout,
                                QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu,
                                QMessageBox, QProgressDialog, QPushButton, QSlider, QSplitter, QSplitterHandle,
                                QStackedWidget, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTabWidget, QToolButton, QToolTip,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 import shiboken6
-from .. import APP_NAME, APP_TITLE, __version__, config, cooldowns, hidechat, highlight, live, service, state
+from .. import APP_NAME, APP_TITLE, __version__, config, cooldowns, hidechat, highlight, live, service, state, tracks
 from ..clips import (SHORT_CUT_SECONDS, media_length, read_sidecar, set_keep, sidecar_path,
                      thumbnail_command, thumbnail_path, thumbnail_time, write_sidecar)
-from ..config import CONFIG_DIR
 from ..config import ConfigError
 from . import model, theme
+from .compare import CompareWindow
 from .draw import DrawPage
 from .hidechat import HideChatDialog
+from .mixer import Mixer, sound_output
 
 COLUMNS = ["Date", "Dungeon", "Level", "Result", "Length", "Deaths", "Kept"]
 SESSION_COLUMNS = ["Date", "Dungeons", "Level", "Runs", "Length", "Deaths", "Kept"]
@@ -38,7 +38,6 @@ PREVIEW_MS = 3000
 CLIP_ROLE = Qt.UserRole + 2          # a card's model.ClipInfo
 THUMB = QSize(128, 72)               # a card's picture
 CARD_HEIGHT = THUMB.height() + 16
-SETTINGS_FILE = CONFIG_DIR / "gui.ini"   # the window's own choices (cards or table, ...)
 _UNREAD = object()   # not read yet, unlike None (no session ended yet)
 PREVIEW_PAUSED = "Recording active, preview paused to save resources"
 
@@ -122,7 +121,7 @@ class Timeline(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         pal = self.palette()
-        muted = theme.muted(pal)
+        muted = theme.muted()
         gap = 1.0   # each side: 2 px of background between touching spans
 
         if self.length:
@@ -131,7 +130,7 @@ class Timeline(QWidget):
                 rect = QRectF(x0, self.BOSS[0], x1 - x0, self.BOSS[1] - self.BOSS[0])
                 if s.kind == "kill":
                     p.setPen(Qt.NoPen)
-                    p.setBrush(theme.color("kill", pal))
+                    p.setBrush(theme.color("kill"))
                 else:
                     fill = QColor(muted)
                     fill.setAlpha(110)
@@ -150,33 +149,35 @@ class Timeline(QWidget):
         p.drawRoundedRect(track, 4, 4)
         if self.length:
             played = QRectF(track.left(), track.top(), self._x(self.position) - self.PAD, track.height())
-            p.setBrush(pal.highlight())
+            p.setBrush(theme.played(track))
             p.drawRoundedRect(played, 4, 4)
             if self.marks:   # the highlight: a band over the track, with a handle at each end
                 x0, x1 = self._x(self.marks[0]), self._x(self.marks[1])
-                band = QColor(theme.color("lust", pal))
+                band = QColor(theme.color("lust"))
                 band.setAlpha(90)
                 p.setBrush(band)
                 p.drawRect(QRectF(x0, self.TRACK[0] - 4, x1 - x0, self.TRACK[1] - self.TRACK[0] + 8))
-                p.setBrush(theme.color("lust", pal))
+                p.setBrush(theme.color("lust"))
                 for x in (x0, x1):
                     p.drawRoundedRect(QRectF(x - 2, self.TRACK[0] - 6, 4, self.TRACK[1] - self.TRACK[0] + 12), 1.5, 1.5)
 
             mid = sum(self.EVENTS) / 2
-            lust = theme.color("lust", pal)
+            lust = theme.color("lust")
             for s in self.lusts:    # brackets: a bar the length of the haste, a tall start
                 x0, x1 = self._x(s.start), max(self._x(s.end), self._x(s.start) + 4)
                 p.setPen(QPen(lust, 3, Qt.SolidLine, Qt.FlatCap))
                 p.drawLine(QLineF(x0, mid, x1, mid))
                 p.drawLine(QLineF(x0 + 1.5, self.EVENTS[0], x0 + 1.5, self.EVENTS[1]))
-            p.setPen(QPen(theme.color("death", pal), 3, Qt.SolidLine, Qt.FlatCap))
-            for m in self.markers:
-                if m.kind == "death":
-                    x = self._x(m.at)
-                    p.drawLine(QLineF(x, self.EVENTS[0], x, self.EVENTS[1]))
+            for kind, col in (("death", "death"), ("level", "good"), ("elite", "kill"),
+                              *((k, "highlight") for k in model.NOTED)):
+                p.setPen(QPen(theme.color(col), 3, Qt.SolidLine, Qt.FlatCap))
+                for m in self.markers:
+                    if m.kind == kind:
+                        x = self._x(m.at)
+                        p.drawLine(QLineF(x, self.EVENTS[0], x, self.EVENTS[1]))
 
             # The playhead: a knob in the text colour, ringed with the highlight, so it stands
-            # out from the blue of the played part and the kills.
+            # out from the played part and the kills.
             x = self._x(self.position)
             p.setPen(QPen(pal.highlight().color(), 3))
             p.setBrush(pal.windowText())
@@ -203,7 +204,7 @@ class Timeline(QWidget):
                 p.setBrush(fill)
                 p.setPen(QPen(muted, 1))
             else:
-                p.setBrush(theme.color(kind, pal))
+                p.setBrush(theme.color(kind))
             if kind == "death":
                 swatch = QRectF(x + 5.5, y - 10, 3, 11)
             p.drawRoundedRect(swatch, 1.5, 1.5)
@@ -443,7 +444,7 @@ class CastStrip(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         pal = self.palette()
-        dark = theme.is_dark(pal)
+        dark = theme.is_dark()
         font = p.font()
         font.setPointSizeF(font.pointSizeF() * 0.85)
         p.setFont(font)
@@ -499,12 +500,12 @@ class CastStrip(QWidget):
                 if c.at > now:
                     fill.setAlpha(110)   # still to come
                 if not foe and c.result:   # begun and never finished: an outline, nothing inside
-                    p.setPen(QPen(theme.muted(pal), 1, Qt.DashLine))
+                    p.setPen(QPen(theme.muted(), 1, Qt.DashLine))
                     p.setBrush(Qt.NoBrush)
                     p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 3, 3)
                 elif foe:   # outlined; its cast time as a thin bar on to when it ended
                     line = (QColor.fromHsl(hue, 150, 150 if dark else 110) if hue is not None
-                            else QColor(theme.muted(pal)))
+                            else QColor(theme.muted()))
                     line.setAlpha(fill.alpha())
                     if c.cast:
                         p.setPen(QPen(line, 3, Qt.SolidLine, Qt.FlatCap))
@@ -532,14 +533,14 @@ class CastStrip(QWidget):
         if len(lanes) > 1:   # whose lane is whose, with a line between lanes
             for i, (who, _) in enumerate(lanes):
                 y = self.TOP + top[who] * self.ROW
-                p.setPen(pal.windowText().color() if who == self.you else theme.muted(pal))
+                p.setPen(pal.windowText().color() if who == self.you else theme.muted())
                 p.drawText(QRectF(self.PAD, y, self.LABEL - 6, self.ROW - 2),
                            Qt.AlignVCenter | Qt.AlignLeft,
                            metrics.elidedText("Enemies" if who == self.ENEMIES
                                               else model.short_name(who),
                                               Qt.ElideRight, self.LABEL - 6))
                 if i:
-                    line = QColor(theme.muted(pal))
+                    line = QColor(theme.muted())
                     line.setAlpha(60)
                     p.setPen(QPen(line, 1))
                     p.drawLine(QLineF(self.PAD, y - 1, self.width() - self.PAD, y - 1))
@@ -635,7 +636,7 @@ class ComingUp(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         pal = self.palette()
-        muted = theme.muted(pal)
+        muted = theme.muted()
         font = p.font()
         bold = QFont(font)
         bold.setBold(True)
@@ -651,8 +652,8 @@ class ComingUp(QWidget):
             if y + self.ROW > self.height():
                 break
             p.setFont(bold if c.at <= now else font)   # under way
-            p.setPen(muted if c.result else theme.color("error", pal) if left < self.SOONER
-                     else theme.color("warning", pal) if left < self.SOON else pal.windowText().color())
+            p.setPen(muted if c.result else theme.color("error") if left < self.SOONER
+                     else theme.color("warning") if left < self.SOON else pal.windowText().color())
             p.drawText(QRectF(self.PAD, y, count_w, self.ROW), Qt.AlignVCenter | Qt.AlignRight,
                        f"{left:.1f}")
             p.setPen(muted if c.result else pal.windowText().color())
@@ -678,7 +679,7 @@ class StayOpenMenu(QMenu):
         super().mouseReleaseEvent(event)
 
 
-class ClipBrowser(QWidget):
+class ClipBrowser(theme.Themed, QWidget):
     closed = Signal()   # the window was closed; the app stays in the tray
     settings_requested = Signal()
     SCRUB_WAIT_MS = 500   # a scrub's seek that shows no frame stops holding up the next after this
@@ -706,7 +707,13 @@ class ClipBrowser(QWidget):
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search dungeons")
         self.search.setClearButtonEnabled(True)
+        self.search.setToolTip("Search the list (Ctrl+F)")
         self.search.textChanged.connect(self.fill_list)
+        QShortcut(QKeySequence.Find, self, self.focus_search)
+        # Up and Down in the search box move through the list below it.
+        for key, step in ((Qt.Key_Up, -1), (Qt.Key_Down, 1)):
+            QShortcut(QKeySequence(key), self.search, lambda step=step: self.step_list(step),
+                      context=Qt.WidgetShortcut)
         # Keystones (a clip per run) or the full recordings they're cut from.
         self.mode_group = QButtonGroup(self)
         self.mode_buttons = {}
@@ -721,31 +728,38 @@ class ClipBrowser(QWidget):
             b.setToolTip(tip)
             b.setCheckable(True)
             b.setProperty("mode", mode)
+            b.setProperty("tab", True)   # theme.py draws these as tabs
             self.mode_group.addButton(b)
             self.mode_buttons[mode] = b
         self.mode_group.buttonClicked.connect(lambda b: self.set_mode(b.property("mode")))
+        for n, b in enumerate(self.mode_buttons.values(), 1):   # Ctrl+1 to Ctrl+5
+            b.setToolTip(f"{b.toolTip()} (Ctrl+{n})")
+            QShortcut(QKeySequence(f"Ctrl+{n}"), self, b.click)
         # The result filter: one button that steps through All, Completed, Abandoned (or the
         # raid's All, Kills, Wipes) and says which is on.
         self.filter_key = "all"
         self.filter_button = QPushButton()
         self.filter_button.clicked.connect(self.next_filter)
-        filters = QHBoxLayout()
-        filters.addWidget(self.filter_button)
-        filters.addStretch(1)
+        # The order of the cards: one button that steps through SORTS, like the filter.
+        self.sort_key = "newest"
+        self.sort_button = QPushButton()
+        self.sort_button.clicked.connect(self.next_sort)
         # Cards or table: one button, named for the view it switches to.
         self.view_button = QPushButton()
         self.view_button.clicked.connect(lambda: self.set_view(1 - self.list_stack.currentIndex()))
-        filters.addWidget(self.view_button)
         settings = QPushButton("Settings...")
         settings.clicked.connect(self.settings_requested)
-        top = QHBoxLayout()
-        top.setSpacing(0)
-        for b in self.mode_buttons.values():
-            top.addWidget(b)
-        top.addSpacing(10)
+        top = QHBoxLayout()   # finding clips, and how the list looks
         top.addWidget(self.search, 1)
-        top.addSpacing(6)
-        top.addWidget(settings)
+        for b in (self.sort_button, self.view_button, settings):
+            top.addWidget(b)
+        shown = QHBoxLayout()   # what the list shows
+        shown.setSpacing(0)
+        for b in self.mode_buttons.values():
+            shown.addWidget(b)
+        shown.addStretch(1)
+        shown.addSpacing(10)
+        shown.addWidget(self.filter_button)
 
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(COLUMNS)
@@ -795,6 +809,7 @@ class ClipBrowser(QWidget):
         self.live_image.setMinimumHeight(120)
         self.live_image.setWordWrap(True)   # for live_message
         self.live_caption = QLabel()
+        self.live_caption.setProperty("muted", True)
         # While WoW runs with a window picked (or awaited) in the screen-share dialog.
         self.live_switch = QPushButton(model.switch_text(False))
         self.live_switch.clicked.connect(self.toggle_monitor)
@@ -835,7 +850,7 @@ class ClipBrowser(QWidget):
         lv.addWidget(self.checklist)
         lv.addWidget(self.live_box)
         lv.addLayout(top)
-        lv.addLayout(filters)
+        lv.addLayout(shown)
         lv.addWidget(self.list_stack, 1)
         lv.addWidget(self.count)
 
@@ -849,10 +864,12 @@ class ClipBrowser(QWidget):
                                   and shiboken6.getCppPointer(win)[0] not in before), None)
         self.video.setMinimumSize(480, 270)
         self.video.setStyleSheet("background: black")   # no grey between the letterbox bars
-        self.audio = QAudioOutput()
+        self.settings = QSettings(str(theme.SETTINGS_FILE), QSettings.IniFormat)
+        self.audio = sound_output()
         self.player = QMediaPlayer()
         self.player.setAudioOutput(self.audio)
         self.player.setVideoOutput(self.video)
+        self.mixer = Mixer(self.player, self.audio, self.settings)
         self.video.videoSink().videoFrameChanged.connect(self.scrub_frame)
         self.player.positionChanged.connect(self.on_position)
         self.player.durationChanged.connect(self.on_duration)
@@ -881,7 +898,6 @@ class ClipBrowser(QWidget):
 
         self.play_button = QPushButton(" Play")
         self.play_button.setObjectName("primary")
-        self.play_button.setIcon(self.style().standardIcon(QStyle.SP_MediaPlay))
         self.play_button.setMinimumWidth(96)
         self.play_button.setToolTip("Play or pause (Space)")
         self.play_button.clicked.connect(self.toggle_play)
@@ -903,8 +919,7 @@ class ClipBrowser(QWidget):
         self.volume.setValue(80)
         self.volume.setFixedWidth(90)
         self.volume.setToolTip("Volume")
-        self.volume.valueChanged.connect(lambda v: self.audio.setVolume(v / 100))
-        self.audio.setVolume(0.8)
+        self.volume.valueChanged.connect(lambda v: self.mixer.set_master(v / 100))
         # A speaker before the volume slider (so it doesn't pass for a second timeline): mutes.
         self.mute_button = QToolButton()
         self.mute_button.setAutoRaise(True)
@@ -921,6 +936,13 @@ class ClipBrowser(QWidget):
         self.full_button.clicked.connect(self.toggle_full_screen)
         self.full_screen = False
         self.was_maximized = False
+        # A "?" that lists the keys.
+        self.help_button = QToolButton()
+        self.help_button.setAutoRaise(True)
+        self.help_button.setText("?")
+        self.help_button.setFocusPolicy(Qt.NoFocus)   # Space plays, not this
+        self.help_button.setToolTip("The keyboard shortcuts")
+        self.help_button.clicked.connect(self.show_shortcuts)
         # The group's casts under the timeline, for clips that have them: Casts shows or hides
         # them, its menu ticks whose (you, unless other players are ticked).
         self.cast_strip = CastStrip()
@@ -955,8 +977,10 @@ class ClipBrowser(QWidget):
         controls.addSpacing(6)
         controls.addWidget(self.speed_button)
         controls.addWidget(self.casts_button)
+        controls.addWidget(self.mixer.button)
         controls.addWidget(self.mute_button)
         controls.addWidget(self.volume)
+        controls.addWidget(self.help_button)
         controls.addWidget(self.full_button)
 
         # Making a highlight: its start and end (also dragged on the timeline), and Save.
@@ -967,6 +991,15 @@ class ClipBrowser(QWidget):
         end_here = QPushButton("End here")
         end_here.setToolTip("End the highlight where the video is (O)")
         end_here.clicked.connect(lambda: self.set_mark(1))
+        self.highlight_size = QComboBox()
+        self.highlight_size.setToolTip("Fit a chat's upload limit (Discord's is 10 MB): made "
+                                       "smaller, not a copy")
+        for mb in highlight.SIZES:
+            self.highlight_size.addItem(f"Up to {mb} MB" if mb else "Full quality", mb)
+        self.highlight_size.setCurrentIndex(max(0, self.highlight_size.findData(
+            int(self.settings.value("highlight_size", 0) or 0))))
+        self.highlight_tall = QCheckBox("Tall")
+        self.highlight_tall.setToolTip("The middle of the picture, tall for phones (1080x1920)")
         self.save_highlight_button = QPushButton("Save highlight")
         self.save_highlight_button.setObjectName("primary")
         self.save_highlight_button.clicked.connect(self.save_highlight)
@@ -977,7 +1010,8 @@ class ClipBrowser(QWidget):
         hb = QHBoxLayout(self.highlight_bar)
         hb.setContentsMargins(0, 0, 0, 0)
         hb.addWidget(self.marks_label, 1)
-        for b in (start_here, end_here, self.save_highlight_button, cancel):
+        for b in (start_here, end_here, self.highlight_size, self.highlight_tall,
+                  self.save_highlight_button, cancel):
             b.setFocusPolicy(Qt.NoFocus)   # Space plays, I and O mark
             hb.addWidget(b)
         self.highlight_bar.hide()
@@ -996,6 +1030,7 @@ class ClipBrowser(QWidget):
         self.title.setWordWrap(True)
         self.result_chip = QLabel()
         self.facts = QLabel()
+        self.facts.setProperty("muted", True)
         self.facts.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.facts.setWordWrap(True)
 
@@ -1024,31 +1059,36 @@ class ClipBrowser(QWidget):
         self.lists.addTab(self.events, "Events")
         self.lists.addTab(self.kicks, "Kicks")
 
+        self.button_icons: dict[QToolButton, str] = {}
         # Actions: Play is the main one (with the player); the rest are an icon row and a menu.
         self.keep_button = self._tool_button("Keep this clip forever, whatever \"Keep clips\" says",
                                              self.toggle_keep)
         self.keep_button.setCheckable(True)
         self.keep_button.setToolButtonStyle(Qt.ToolButtonTextOnly)
         open_button = self._tool_button("Open in your video player", self.open_external,
-                                        "document-open", QStyle.SP_DialogOpenButton)
+                                        "open")
         folder_button = self._tool_button("Show in folder", self.show_in_folder,
-                                          "folder-open", QStyle.SP_DirOpenIcon)
+                                          "folder")
         self.youtube_button = self._tool_button(
             "Upload to YouTube: copies a description with chapters, opens YouTube's upload page "
             "and shows the clip to drag onto it", self.upload_to_youtube,
-            "document-send", QStyle.SP_ArrowUp)
+            "upload")
         self.hide_chat_button = self._tool_button(
             "Hide chat: makes a copy of the clip with a black box over the chat",
-            self.hide_chat, "view-hidden", QStyle.SP_DialogNoButton)
+            self.hide_chat, "hidden")
         self.highlight_button = self._tool_button(
             "Make a highlight: save part of this clip as a clip of its own (I and O mark it)",
-            self.start_highlight, "edit-cut", QStyle.SP_DialogSaveButton)
+            self.start_highlight, "cut")
+        self.compare_button = self._tool_button(
+            "Compare: watch this beside another clip of the same boss or dungeon (or pick two "
+            "clips with Ctrl)", self.compare, "compare")
+        self.compare_window: CompareWindow | None = None
         self.draw_button = self._tool_button(
             "Draw on this moment: pauses the video so you can mark it up (D)",
-            self.start_drawing, "draw-freehand", QStyle.SP_FileDialogContentsView)
+            self.start_drawing, "draw")
         # Only there when an after_clips command is set (Settings > Advanced).
         self.hook_button = self._tool_button("Run your after_clips command on this clip again",
-                                             self.run_hook, "system-run", QStyle.SP_BrowserReload)
+                                             self.run_hook, "run")
         self.trash_button = self._tool_button("Move to trash", self.delete)
         self.trash_button.setIconSize(QSize(20, 20))
         header = QHBoxLayout()
@@ -1056,12 +1096,12 @@ class ClipBrowser(QWidget):
         header.addWidget(self.result_chip, 0, Qt.AlignVCenter)
         header.addSpacing(12)
         for b in (self.keep_button, open_button, folder_button, self.highlight_button,
-                  self.draw_button, self.hide_chat_button, self.youtube_button, self.hook_button):
+                  self.compare_button, self.draw_button, self.hide_chat_button, self.youtube_button, self.hook_button):
             header.addWidget(b, 0, Qt.AlignVCenter)
         header.addSpacing(10)
         header.addWidget(self.trash_button, 0, Qt.AlignVCenter)
         self.action_widgets = [self.keep_button, open_button, folder_button, self.highlight_button,
-                               self.draw_button, self.hide_chat_button, self.youtube_button, self.hook_button,
+                               self.compare_button, self.draw_button, self.hide_chat_button, self.youtube_button, self.hook_button,
                                self.trash_button]
 
         # What full screen hides: the list, and the clip's details and actions.
@@ -1118,9 +1158,6 @@ class ClipBrowser(QWidget):
         self.reload_timer.timeout.connect(self.reload_if_shown)
         self.reload_waiting = False   # a change came in while the window was closed
         self.watcher.directoryChanged.connect(lambda _: self.reload_timer.start())
-        self._theming = False
-        self.apply_theme()
-        self.settings = QSettings(str(SETTINGS_FILE), QSettings.IniFormat)
         # Only the sizes: saveState() would also bring back an old handle width.
         sizes = self.settings.value("player_sizes")
         if isinstance(sizes, list) and len(sizes) == 2:
@@ -1129,50 +1166,53 @@ class ClipBrowser(QWidget):
         view = 1 if self.settings.value("view") == "table" else 0
         self.list_stack.setCurrentIndex(view)
         self.show_view_button()
+        sort = self.settings.value("sort")
+        self.sort_key = sort if sort in model.SORTS else "newest"
+        self.show_sort_button()
         mode = self.settings.value("mode")
         self.mode = mode if mode in (model.RAIDS, model.SESSIONS, model.MOMENTS, model.TALES) else model.KEYS
         self.mode_buttons[self.mode].setChecked(True)
         self.show_mode()
         self.reload()
+        self.retheme()
 
-    def _tool_button(self, tip: str, slot, icon_name: str = "", fallback=None) -> QToolButton:
+    def _tool_button(self, tip: str, slot, icon: str = "") -> QToolButton:
         b = QToolButton()
         b.setAutoRaise(True)
         b.setToolTip(tip)
-        if icon_name:
-            b.setIcon(QIcon.fromTheme(icon_name, self.style().standardIcon(fallback)))
+        if icon:
+            self.button_icons[b] = icon   # apply_theme sets it
             b.setIconSize(QSize(20, 20))
         if slot:
             b.clicked.connect(slot)
         return b
 
     def apply_theme(self):
-        """Colours that come from theme.py, set again when the desktop's theme changes."""
-        self.setStyleSheet(
-            "QPushButton#primary { background: palette(highlight); color: palette(highlighted-text);"
-            " border: none; border-radius: 4px; padding: 6px 14px; font-weight: 600; }"
-            "QPushButton#primary:hover { background: palette(highlight); }")
-        self.facts.setStyleSheet(f"color: {theme.muted().name()};")
-        self.no_video.setStyleSheet(f"background: black; color: {theme.muted().name()}; font-size: 15px;")
-        self.live_caption.setStyleSheet(f"color: {theme.muted().name()};")
-        self.trash_button.setIcon(trash_icon(self.palette()))
+        """What the theme's style sheet can't reach, set again when the theme changes."""
+        for button, name in self.button_icons.items():
+            button.setIcon(theme.icon(name))
+        self.trash_button.setIcon(trash_icon())
+        self.show_play_icon()
+        self.set_muted(self.mute_button.isChecked())
+        self.show_full_screen_button()
+        self.no_video.setStyleSheet(
+            f"background: black; color: {theme.muted().name()}; font-size: 15px;")
         self.checklist.setStyleSheet(
             f"QFrame#checklist {{ border: 1px solid {theme.color('warning').name()};"
             " border-radius: 6px; }")
         if self.current:
             self.show_details(self.current)
-        if hasattr(self, "settings"):
-            self.update_checklist()
+        self.update_checklist()
+
+    def show_play_icon(self):
+        playing = self.player.playbackState() == QMediaPlayer.PlayingState
+        self.play_button.setIcon(theme.icon("pause" if playing else "play"))
 
     def changeEvent(self, event):
         super().changeEvent(event)
         if event.type() in (QEvent.WindowStateChange, QEvent.ActivationChange) \
                 and self.live_box.isVisible():
             self.update_live()   # pauses the preview, or brings it up to date at once
-        if event.type() == QEvent.PaletteChange and not self._theming:
-            self._theming = True   # setStyleSheet sends palette changes of its own
-            self.apply_theme()
-            self._theming = False
 
     # ── Live preview ──
 
@@ -1399,10 +1439,11 @@ class ClipBrowser(QWidget):
         key = "all" if self.mode in (model.SESSIONS, model.MOMENTS, model.TALES) else self.filter_key
         shown = [c for c in self.clips if model.in_mode(c, self.mode)
                  and model.matches(c, key, self.search.text().strip())]
+        shown = model.sort_clips(shown, self.sort_key)   # the cards' order; the table sorts by its columns
 
         self.cards.blockSignals(True)
         self.cards.clear()
-        for c in shown:   # newest first, as load_clips sorts them
+        for c in shown:
             item = QListWidgetItem()
             item.setData(Qt.UserRole, str(c.path))
             item.setData(CLIP_ROLE, c)
@@ -1443,9 +1484,28 @@ class ClipBrowser(QWidget):
     def show_count(self):
         total = sum(model.in_mode(c, self.mode) for c in self.clips)
         text = f"{self.shown} of {total} " + ("full sessions" if self.mode == model.SESSIONS else "clips")
+        if self.shown == 0 and total:
+            text += " (nothing matches the search or filter)"
         if (n := len(self.selected_clips())) > 1:
             text += f", {n} selected"
         self.count.setText(text)
+
+    SHORTCUTS = (("Space", "Play or pause"), ("Left / Right", "Back or on 5 seconds"),
+                 ("F", "Full screen"), ("I / O", "Start or end a highlight here"),
+                 ("C", "Show or hide the casts"), ("D", "Draw on the paused frame"),
+                 ("Esc", "Leave full screen, drawing or a highlight"),
+                 ("Ctrl+F", "Search the list"), ("Up / Down in search", "Next or previous clip"),
+                 ("Ctrl+1 to 5", "Keystones, Raids, Talebound, Moments, Full sessions"),
+                 ("Delete", "Delete the selected clips"))
+
+    def show_shortcuts(self):
+        rows = "".join(f"<tr><td><b>{k}</b>&nbsp;&nbsp;</td><td>{v}</td></tr>" for k, v in self.SHORTCUTS)
+        QMessageBox.information(self, "Keyboard shortcuts", f"<table>{rows}</table>")
+
+    def focus_search(self):
+        """Ctrl+F: into the search box, with its text selected to type over."""
+        self.search.setFocus()
+        self.search.selectAll()
 
     def scroll_to_current_card(self):
         if item := self.cards.currentItem():
@@ -1466,7 +1526,7 @@ class ClipBrowser(QWidget):
         if not self.fresh:
             self.flash_on = False
             self.flash_timer.stop()
-        lit = QColor(theme.color("lust", self.palette()))
+        lit = QColor(theme.color("lust"))
         lit.setAlpha(90)
         for i in range(self.tree.topLevelItemCount()):
             item = self.tree.topLevelItem(i)
@@ -1529,6 +1589,33 @@ class ClipBrowser(QWidget):
         self.filter_button.setText(f"Showing: {filters[self.filter_key]}")
         self.filter_button.setToolTip(f"Click for: {following}")
 
+    def next_sort(self):
+        keys = list(model.SORTS)
+        self.sort_key = keys[(keys.index(self.sort_key) + 1) % len(keys)]
+        self.settings.setValue("sort", self.sort_key)
+        self.show_sort_button()
+        self.fill_list()
+
+    def show_sort_button(self):
+        keys = list(model.SORTS)
+        following = model.SORTS[keys[(keys.index(self.sort_key) + 1) % len(keys)]]
+        self.sort_button.setText(f"Sort: {model.SORTS[self.sort_key]}")
+        self.sort_button.setToolTip(f"The order of the cards. Click for: {following}\n"
+                                    "(The table sorts by its column headings.)")
+
+    def step_list(self, step: int):
+        """Up or Down from the search box: the next clip in the list that's showing."""
+        if self.list_stack.currentIndex() == 0:
+            paths = [self.cards.item(i).data(Qt.UserRole) for i in range(self.cards.count())]
+        else:
+            paths = [self.tree.topLevelItem(i).data(0, Qt.UserRole)
+                     for i in range(self.tree.topLevelItemCount())]
+        if not paths:
+            return
+        now = str(self.current.path) if self.current else None
+        i = paths.index(now) + step if now in paths else 0
+        self.select(paths[max(0, min(len(paths) - 1, i))])
+
     def set_view(self, view: int):
         self.list_stack.setCurrentIndex(view)
         self.settings.setValue("view", "table" if view else "cards")
@@ -1538,6 +1625,7 @@ class ClipBrowser(QWidget):
 
     def show_view_button(self):
         table = self.list_stack.currentIndex() == 1
+        self.sort_button.setVisible(not table)   # the table has its column headings
         self.view_button.setText("Cards" if table else "Table")
         self.view_button.setToolTip("Show the clips as cards with a picture" if table
                                     else "Show the clips as a compact table")
@@ -1568,6 +1656,7 @@ class ClipBrowser(QWidget):
         for w in self.action_widgets:
             w.setEnabled(clip is not None)
         if not clip:
+            self.mixer.set_clip(None)
             self.player.setSource(QUrl())
             sessions = self.mode == model.SESSIONS
             raids = self.mode == model.RAIDS
@@ -1603,6 +1692,7 @@ class ClipBrowser(QWidget):
             return
         if not same_file:
             self.video_stack.setCurrentWidget(self.poster)
+            self.mixer.set_clip(clip.path)
             self.player.setSource(QUrl.fromLocalFile(str(clip.path)))
             self.clear_marks()   # the marks were the other clip's
         self.show_details(clip)
@@ -1665,7 +1755,7 @@ class ClipBrowser(QWidget):
         self.title.setToolTip(str(clip.path))
         self.result_chip.setText(clip.result_text)
         self.result_chip.setVisible(bool(clip.result_text))
-        self.result_chip.setStyleSheet(chip_style(clip.status, self.palette()))
+        self.result_chip.setStyleSheet(chip_style(clip.status))
         facts = [time.strftime("%a %Y-%m-%d %H:%M", time.localtime(clip.started))]
         if clip.is_moment:
             facts.append(f"clip {clip.length}")
@@ -1750,6 +1840,7 @@ class ClipBrowser(QWidget):
         # A copy goes beside the clip, and one in sessions/ would be cut as a recording.
         self.hide_chat_button.setVisible(clip.result != "uncut" and self.part_on("hide_chat"))
         self.highlight_button.setVisible(self.can_highlight())
+        self.compare_button.setVisible(bool(self.compare_pair()[1]))
         self.hook_button.setVisible(bool(self.cfg and self.cfg.after_clips) and not clip.is_session
                                     and not clip.elsewhere)
 
@@ -1796,9 +1887,9 @@ class ClipBrowser(QWidget):
         end = row.children[-1].at if holds and row.children[-1].kind in ("kill", "wipe") else None
         item.setData(0, Qt.UserRole + 1, ("pull" if holds and row.kind else row.kind, end))
         if row.kind:
-            item.setIcon(1, event_icon(row.kind, self.palette()))
-        item.setForeground(0, theme.muted(self.palette()))
-        item.setForeground(2, theme.muted(self.palette()))
+            item.setIcon(1, event_icon(row.kind))
+        item.setForeground(0, theme.muted())
+        item.setForeground(2, theme.muted())
         if holds:
             font = item.font(1)
             font.setBold(True)
@@ -1853,8 +1944,7 @@ class ClipBrowser(QWidget):
         self.cast_strip.set_playing(playing)
         if playing and self.current:
             self.video_stack.setCurrentWidget(self.video)
-        self.play_button.setIcon(self.style().standardIcon(QStyle.SP_MediaPause if playing
-                                                           else QStyle.SP_MediaPlay))
+        self.show_play_icon()
         self.play_button.setText(" Pause" if playing else " Play")
 
     def on_position(self, ms: int):
@@ -1879,6 +1969,7 @@ class ClipBrowser(QWidget):
             self.scrub_pending = seconds   # after the frame on its way
             return
         self.player.setPosition(int(seconds * 1000))
+        self.mixer.line_up(int(seconds * 1000))
         if self.scrubbing:
             self.scrub_busy.start()
         if self.current:
@@ -2079,11 +2170,9 @@ class ClipBrowser(QWidget):
         self.speed_button.setToolTip("Speed: click for faster (2x, 4x, 8x, 16x), then back to 1x")
 
     def set_muted(self, muted: bool):
-        self.audio.setMuted(muted)
+        self.mixer.set_muted(muted)
         self.volume.setEnabled(not muted)
-        self.mute_button.setIcon(QIcon.fromTheme(
-            "audio-volume-muted" if muted else "audio-volume-high",
-            self.style().standardIcon(QStyle.SP_MediaVolumeMuted if muted else QStyle.SP_MediaVolume)))
+        self.mute_button.setIcon(theme.icon("muted" if muted else "volume"))
         self.mute_button.setToolTip("Unmute" if muted else "Mute")
 
     def eventFilter(self, obj, event):
@@ -2115,12 +2204,10 @@ class ClipBrowser(QWidget):
 
     def show_full_screen_button(self):
         if self.full_screen:
-            self.full_button.setIcon(QIcon.fromTheme(
-                "view-restore", self.style().standardIcon(QStyle.SP_TitleBarNormalButton)))
+            self.full_button.setIcon(theme.icon("restore"))
             self.full_button.setToolTip("Leave full screen (Esc or F, or double-click the video)")
         else:
-            self.full_button.setIcon(QIcon.fromTheme(
-                "view-fullscreen", self.style().standardIcon(QStyle.SP_TitleBarMaxButton)))
+            self.full_button.setIcon(theme.icon("fullscreen"))
             self.full_button.setToolTip("Full screen (F, or double-click the video)")
 
     def skip(self, seconds: int):
@@ -2229,6 +2316,25 @@ class ClipBrowser(QWidget):
         self.show_in_folder()
         QMessageBox.information(self, APP_TITLE, "Description copied. Drag the clip onto the "
                                 "YouTube page, then paste the description.")
+
+    def compare_pair(self) -> tuple[model.ClipInfo | None, list[model.ClipInfo]]:
+        """The clip on the left and those it can be beside: the two picked in the list, or this
+        one and the others of its boss or dungeon."""
+        picked = [c for c in self.selected_clips() if not c.is_session]
+        if len(picked) == 2:
+            left, right = picked if self.current != picked[1] else picked[::-1]
+            return left, [right, *(c for c in model.comparable(left, self.clips) if c != right)]
+        return self.current, model.comparable(self.current, self.clips) if self.current else []
+
+    def compare(self):
+        left, others = self.compare_pair()
+        if not others:
+            return
+        self.player.pause()
+        if self.compare_window is not None and shiboken6.isValid(self.compare_window):
+            self.compare_window.close()
+        self.compare_window = CompareWindow(left, others)
+        self.compare_window.show()
 
     def busy(self) -> bool:
         """True while a copy with the chat hidden, a highlight, or an after_clips command is being
@@ -2412,14 +2518,26 @@ class ClipBrowser(QWidget):
         self.highlight_bar.hide()
 
     def save_highlight(self):
-        """Saves the marked part as a clip of its own, beside the clip, in the background."""
+        """Saves the marked part as a clip of its own, beside the clip, in the background: a
+        copy, or encoded again to fit a size or a phone."""
         clip = self.current
         if not clip or not self.timeline.marks or self.highlight_job or not self.cfg:
             return
         start, end = self.timeline.marks
         base = (model.session_highlight_base(clip.details, start, end, clip.started)
                 if clip.is_session else clip.details)
-        out = highlight.output_path(clip.path, self.cfg.clips_dir, start, end)
+        megabytes, tall = self.highlight_size.currentData(), self.highlight_tall.isChecked()
+        volumes = self.mixer.volumes()
+        shape = media = None
+        if megabytes or tall:
+            media = tracks.probe(clip.path)
+            shape = highlight.shape(end - start, megabytes, tall, media)
+            if shape is None:
+                QMessageBox.information(self, APP_TITLE, f"Too long for {megabytes} MB: make it "
+                                        "shorter or pick a bigger size.")
+                return
+        self.settings.setValue("highlight_size", megabytes)
+        out = highlight.output_path(clip.path, self.cfg.clips_dir, start, end, megabytes, tall)
         if out.exists() and QMessageBox.question(
                 self, APP_TITLE, "This highlight is already saved. Save it again?",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
@@ -2430,26 +2548,63 @@ class ClipBrowser(QWidget):
         except OSError as e:
             QMessageBox.warning(self, APP_TITLE, f"Couldn't save the highlight: {e}")
             return
-        cmd = highlight.command(clip.path, start, end, part)
-        process = QProcess(self)
         self.highlight_job = {"clip": clip, "base": base, "out": out, "part": part, "marks": (start, end),
-                              "process": process}
+                              "process": None, "shape": shape, "media": media, "tall": tall,
+                              "megabytes": megabytes, "volumes": volumes, "again": 2}
+        self.save_highlight_button.setEnabled(False)
+        self.save_highlight_button.setText("Saving...")
+        self.start_highlight_job()
+
+    def start_highlight_job(self):
+        job = self.highlight_job
+        source, part, volumes = job["clip"].path, job["part"], job["volumes"]
+        if job["shape"]:
+            job["tries"] = highlight.share_commands(source, *job["marks"], part, job["shape"],
+                                                    job["tall"], job["media"], volumes)
+        elif volumes:
+            job["tries"] = [highlight.mixed_command(source, *job["marks"], part, volumes)]
+        else:
+            job["tries"] = [highlight.command(source, *job["marks"], part)]
+        self.next_highlight_try()
+
+    def next_highlight_try(self):
+        cmd = self.highlight_job["tries"].pop(0)
+        process = self.highlight_job["process"] = QProcess(self)
+        process.readyReadStandardOutput.connect(lambda: self.highlight_progress(process))
         process.finished.connect(lambda *_: self.highlight_saved(process))
         process.errorOccurred.connect(lambda e: e == QProcess.FailedToStart
                                       and self.highlight_saved(process))
-        self.save_highlight_button.setEnabled(False)
-        self.save_highlight_button.setText("Saving...")
         process.start(cmd[0], cmd[1:])
+
+    def highlight_progress(self, process: QProcess):
+        seconds = hidechat.progress_seconds(bytes(process.readAllStandardOutput()).decode(errors="replace"))
+        job = self.highlight_job
+        if seconds is not None and job and job["process"] is process:
+            start, end = job["marks"]
+            self.save_highlight_button.setText(f"Saving {min(99, max(0, int(100 * seconds / (end - start))))}%")
 
     def highlight_saved(self, process: QProcess):
         job = self.highlight_job
         if job is None or job["process"] is not process:
             return   # errorOccurred and finished both came
-        self.highlight_job = None
+        job["process"] = None
         process.deleteLater()
-        self.save_highlight_button.setText("Save highlight")
         ok = (process.exitStatus() == QProcess.NormalExit and process.exitCode() == 0
               and process.error() != QProcess.FailedToStart and job["part"].exists())
+        if not ok and job["tries"]:   # no such encoder here: the next one
+            job["part"].unlink(missing_ok=True)
+            self.next_highlight_try()
+            return
+        size = job["part"].stat().st_size if ok else 0
+        if job["megabytes"] and size > job["megabytes"] * 1_000_000:
+            if job["again"]:   # over the limit: once more, smaller
+                job["again"] -= 1
+                job["shape"] = highlight.smaller(job["shape"], size, job["megabytes"])
+                self.start_highlight_job()
+                return
+            ok = False
+        self.highlight_job = None
+        self.save_highlight_button.setText("Save highlight")
         start, end = job["marks"]
         if ok and (media_length(job["part"]) or 0) < end - start - SHORT_CUT_SECONDS:
             ok = False   # ffmpeg took a read error for the end of the clip
@@ -2536,6 +2691,7 @@ class ClipBrowser(QWidget):
                                 yes_no, QMessageBox.No) != QMessageBox.Yes:
             return
         self.player.stop()
+        self.mixer.set_clip(None)
         self.player.setSource(QUrl())
         left = []
         for clip in writable:
@@ -2590,9 +2746,10 @@ class ClipCard(QStyledItemDelegate):
         if clip is None:
             return
         pal = option.palette
-        selected = bool(option.state & QStyle.State_Selected)
-        text = pal.highlightedText().color() if selected else pal.text().color()
-        muted = text if selected else theme.muted(pal)
+        # The desktop's selection is solid, with a text colour of its own.
+        lit = theme.current() == theme.DESKTOP and bool(option.state & QStyle.State_Selected)
+        text = pal.highlightedText().color() if lit else pal.text().color()
+        muted = text if lit else theme.muted()
         p.save()
         p.setRenderHint(QPainter.Antialiasing)
         r = option.rect.adjusted(8, 8, -8, -8)
@@ -2638,7 +2795,9 @@ class ClipCard(QStyledItemDelegate):
         p.drawText(QRectF(x, r.top(), width - star_w, fm.height()), Qt.AlignLeft | Qt.AlignVCenter,
                    fm.elidedText(clip.dungeon, Qt.ElideRight, int(width - star_w)))
         if star:
+            p.setPen(text if lit else theme.color("keep"))
             p.drawText(QRectF(r.right() - star_w, r.top(), star_w, fm.height()), Qt.AlignRight, star)
+            p.setPen(text)
 
         # Line 2: the result chip and the run's length.
         p.setFont(option.font)
@@ -2648,8 +2807,7 @@ class ClipCard(QStyledItemDelegate):
         chip_w = fm.horizontalAdvance(clip.result_text) + 16 if clip.result_text else -10
         chip = QRectF(x, y, chip_w, fm.height() + 2)
         if clip.result_text:
-            edge = result_color(clip.status, pal)
-            p.setPen(QPen(text if selected else edge, 1))
+            p.setPen(QPen(text if lit else result_color(clip.status), 1))
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(chip.adjusted(0.5, 0.5, -0.5, -0.5), chip.height() / 2, chip.height() / 2)
             p.setPen(text)
@@ -2661,14 +2819,12 @@ class ClipCard(QStyledItemDelegate):
         # A highlight, or the copy made with Hide chat, beside its clip
         # (Not when the chip already says Highlight.)
         for shown, icon_name, label in ((clip.highlight and clip.result_text != "Highlight",
-                                         "edit-cut", "Highlight"),
-                                        (clip.chat_hidden, "view-hidden", "Chat hidden")):
+                                         "cut", "Highlight"),
+                                        (clip.chat_hidden, "hidden", "Chat hidden")):
             if not shown:
                 continue
-            icon = QIcon.fromTheme(icon_name)
-            if not icon.isNull():
-                icon.paint(p, int(cx), int(y + (chip.height() - 16) / 2), 16, 16)
-                cx += 20
+            theme.icon(icon_name).paint(p, int(cx), int(y + (chip.height() - 16) / 2), 16, 16)
+            cx += 20
             p.setPen(muted)
             p.drawText(QRectF(cx, y, max(0.0, r.right() - cx), chip.height()),
                        Qt.AlignLeft | Qt.AlignVCenter, label)
@@ -2685,22 +2841,22 @@ class ClipCard(QStyledItemDelegate):
         for kind, n in (("death", clip.deaths), ("lust", lusts if clip.deaths is not None else None)):
             if n is None:
                 continue
-            icon = event_icon(kind, pal)
+            icon = event_icon(kind)
             icon.paint(p, int(cx), int(y + (fm.height() - 14) / 2), 14, 14)
             p.setPen(muted)
             p.drawText(QRectF(cx + 17, y, 40, fm.height()), Qt.AlignLeft | Qt.AlignVCenter, str(n))
             cx += 17 + fm.horizontalAdvance(str(n)) + 12
         if self.flashing(str(clip.path)):   # just made: an outline that blinks until clicked
-            p.setPen(QPen(theme.color("lust", pal), 3))
+            p.setPen(QPen(theme.color("lust"), 3))
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(QRectF(option.rect).adjusted(2, 2, -2, -2), 6, 6)
         p.restore()
 
 
-def trash_icon(palette) -> QIcon:
+def trash_icon() -> QIcon:
     """A trash can in the theme's error red: deleting stands out from the other actions."""
     icon = QIcon()
-    red = theme.color("error", palette)
+    red = theme.color("error")
     for size in (16, 20, 24, 32, 40):
         pix = QPixmap(size, size)
         pix.fill(Qt.transparent)
@@ -2725,7 +2881,7 @@ def trash_icon(palette) -> QIcon:
 
 
 class BarSplitter(QSplitter):
-    """A splitter whose handle shows: a dark line across it, the highlight colour on hover."""
+    """A splitter whose handle shows: a line across it, lit on hover."""
 
     def createHandle(self):
         return BarHandle(self.orientation(), self)
@@ -2740,11 +2896,11 @@ class BarHandle(QSplitterHandle):
         p = QPainter(self)
         bar = self.rect().adjusted(0, 3, 0, -3) if self.orientation() == Qt.Vertical \
             else self.rect().adjusted(3, 0, -3, 0)
-        p.fillRect(bar, self.palette().highlight() if self.underMouse() else QColor("black"))
+        p.fillRect(bar, theme.bar(self.underMouse()))
         # Five grip dots in the middle (the style's own would paint over the line).
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor("#bbbbbb"))
+        p.setBrush(theme.grip())
         c = QRectF(self.rect()).center()
         for i in range(-2, 3):
             d = QPointF(i * 6, 0) if self.orientation() == Qt.Vertical else QPointF(0, i * 6)
@@ -2783,16 +2939,16 @@ def paused_pixmap(pixmap: QPixmap) -> QPixmap:
     return out
 
 
-def event_icon(kind: str, palette) -> QIcon:
+def event_icon(kind: str) -> QIcon:
     """A small mark beside an event, in the timeline's colour for its kind."""
     pix = QPixmap(14, 14)
     pix.fill(Qt.transparent)
     p = QPainter(pix)
     p.setRenderHint(QPainter.Antialiasing)
     p.setPen(Qt.NoPen)
-    muted = theme.muted(palette)
+    muted = theme.muted()
     if kind == "kill":
-        p.setBrush(theme.color("kill", palette))
+        p.setBrush(theme.color("kill"))
         p.drawRoundedRect(QRectF(1, 4, 12, 6), 2, 2)
     elif kind in ("wipe", "pull"):
         fill = QColor(muted)
@@ -2801,15 +2957,21 @@ def event_icon(kind: str, palette) -> QIcon:
         p.setPen(QPen(muted, 1, Qt.DashLine if kind == "pull" else Qt.SolidLine))
         p.drawRoundedRect(QRectF(1.5, 4.5, 11, 5), 2, 2)
     elif kind == "death":
-        p.setBrush(theme.color("death", palette))
+        p.setBrush(theme.color("death"))
         p.drawRoundedRect(QRectF(5.5, 1, 3, 12), 1, 1)
     elif kind == "hit":   # one of a death's last hits
-        p.setBrush(theme.color("death", palette))
+        p.setBrush(theme.color("death"))
         p.drawEllipse(QRectF(5, 5, 4, 4))
     elif kind == "lust":
-        p.setPen(QPen(theme.color("lust", palette), 3, Qt.SolidLine, Qt.FlatCap))
+        p.setPen(QPen(theme.color("lust"), 3, Qt.SolidLine, Qt.FlatCap))
         p.drawLine(QLineF(3, 2, 3, 12))
         p.drawLine(QLineF(3, 7, 13, 7))
+    elif kind == "level":
+        p.setBrush(theme.color("good"))
+        p.drawEllipse(QRectF(3, 3, 8, 8))
+    elif kind == "elite" or kind in model.NOTED:
+        p.setBrush(theme.color("kill" if kind == "elite" else "highlight"))
+        p.drawRoundedRect(QRectF(5.5, 1, 3, 12), 1, 1)
     else:   # the run's start
         p.setBrush(muted)
         p.drawEllipse(QRectF(4, 4, 6, 6))
@@ -2817,19 +2979,19 @@ def event_icon(kind: str, palette) -> QIcon:
     return QIcon(pix)
 
 
-def result_color(result: str, palette) -> QColor:
+def result_color(result: str) -> QColor:
     """Completed keys and raid kills good, abandoned keys and wipes a warning, highlights
     purple, the rest muted."""
-    return (theme.color("good", palette) if result in ("completed", "kill") else
-            theme.color("highlight", palette) if result == "highlight" else
-            theme.color("warning", palette) if result in ("abandoned", "wipe", "overtime")
-            else theme.muted(palette))
+    return (theme.color("good") if result in ("completed", "kill") else
+            theme.color("highlight") if result == "highlight" else
+            theme.color("warning") if result in ("abandoned", "wipe", "overtime")
+            else theme.muted())
 
 
-def chip_style(result: str, palette) -> str:
+def chip_style(result: str) -> str:
     """The result as a chip: text in the text colour, outlined in the result's status colour
     (completed: good; abandoned: warning; no key: neutral)."""
-    edge = result_color(result, palette)
+    edge = result_color(result)
     return (f"QLabel {{ border: 1px solid {edge.name()}; border-radius: 9px; padding: 1px 9px;"
             f" color: palette(window-text); }}")
 

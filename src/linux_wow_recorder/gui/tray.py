@@ -11,15 +11,15 @@ from PySide6.QtCore import (SLOT, QDeadlineTimer, QLineF, QLockFile, QObject, QP
                             QSettings, Qt, QThread, QTimer, QUrl, Slot)
 from PySide6.QtDBus import QDBusConnection, QDBusInterface, QDBusMessage
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtGui import (QAction, QColor, QDesktopServices, QGuiApplication, QIcon, QPainter,
-                           QPalette, QPen, QPixmap)
+from PySide6.QtGui import (QAction, QBrush, QColor, QDesktopServices, QIcon,
+                           QLinearGradient, QPainter, QPen, QPixmap)
 from PySide6.QtWidgets import (QApplication, QDialog, QMenu, QMessageBox, QPlainTextEdit,
                                QPushButton, QSystemTrayIcon, QVBoxLayout)
 
 from .. import APP_NAME, APP_TITLE, __version__, config, logs, service, state, updates
 from ..clips import pending_recordings
 from ..config import ConfigError
-from . import desktop, model
+from . import desktop, model, theme
 
 POLL_MS = 1000
 RELEASE_TIMER_MS = 15 * 60_000   # how often check_release looks whether a day has passed
@@ -28,36 +28,47 @@ SERVICE_POLL_S, SERVICE_RECHECK_S = 5, 60
 # Whether recordings are waiting: a folder listing, redone when the status changes or this often.
 PENDING_RECHECK_S = 30
 TRAY_WAIT_MS = 30_000   # at login the app can start a few seconds before the desktop's tray
-RED, AMBER, GREY = QColor("#E5484D"), QColor("#E8A33D"), QColor("#7A818C")
+# The tray icon's colours, from the app icon: the ring's from bottom left to top right, the dot's
+# from top to bottom.
+RING = ("#4be3ee", "#a06bff", "#ff4da6")
+QUIET_RING = ("#8d9bb8", "#8d7bb0", "#a583b0")   # waiting, or not running
+RED, AMBER = ("#ff9a5c", "#ff3b5c", "#f0207a"), ("#fff0a0", "#ffc83c", "#ff9d1c")
+QUIET = ("#b9a9d6", "#8d7bb0", "#6d5b92")
+DOTS = {model.IDLE: QUIET, model.RECORDING: RED, model.PROCESSING: AMBER, model.ATTENTION: RED}
+BADGE = QColor("#ffb020")
 
 
-def draw_icon(kind: str, ink: QColor | None = None) -> QIcon:
-    """A ring with a dot: red while recording, amber while cutting, grey otherwise, and a
-    warning badge when something needs attention. The ring is in the desktop's text colour
-    (ink) when it matters, so it shows on light and dark panels alike."""
-    ink = ink or QGuiApplication.palette().color(QPalette.WindowText)
+def _gradient(x0: float, y0: float, x1: float, y1: float, colors: tuple[str, ...]) -> QBrush:
+    gradient = QLinearGradient(x0, y0, x1, y1)
+    for i, color in enumerate(colors):
+        gradient.setColorAt(i / (len(colors) - 1), QColor(color))
+    return QBrush(gradient)
+
+
+def draw_icon(kind: str) -> QIcon:
+    """A ring with a dot in the app icon's colours: red-pink while recording, yellow while
+    cutting, dull purple while waiting, no dot when the service is off, and a warning badge when
+    something needs attention. Mid-tones, so it shows on light and dark panels alike."""
     icon = QIcon()
-    for size in (16, 22, 24, 32, 48, 64):
+    for size in (16, 22, 24, 32, 44, 48, 64):
         pix = QPixmap(size, size)
         pix.fill(Qt.transparent)
         p = QPainter(pix)
         p.setRenderHint(QPainter.Antialiasing)
-        ring = ink if kind in (model.RECORDING, model.ATTENTION) else GREY
-        pen_w = max(1.5, size / 11)
-        p.setPen(QPen(ring, pen_w))
+        pen_w = max(1.6, size / 10)
+        ring = QUIET_RING if kind in (model.IDLE, model.OFF) else RING
+        p.setPen(QPen(_gradient(0, size, size, 0, ring), pen_w))
         p.setBrush(Qt.NoBrush)
-        m = pen_w / 2 + size * 0.06
+        m = pen_w / 2 + size * 0.02
         p.drawEllipse(QRectF(m, m, size - 2 * m, size - 2 * m))
-        dot = {model.RECORDING: RED, model.PROCESSING: AMBER, model.ATTENTION: RED}.get(kind, GREY)
-        if kind == model.OFF:
-            dot = QColor(0, 0, 0, 0)
         p.setPen(Qt.NoPen)
-        p.setBrush(dot)
-        r = size * 0.24
-        p.drawEllipse(QRectF(size / 2 - r, size / 2 - r, 2 * r, 2 * r))
+        if kind in DOTS:
+            r = size * 0.25
+            p.setBrush(_gradient(0, size / 2 - r, 0, size / 2 + r, DOTS[kind]))
+            p.drawEllipse(QRectF(size / 2 - r, size / 2 - r, 2 * r, 2 * r))
         if kind == model.ATTENTION:
             b = size * 0.42
-            p.setBrush(AMBER)
+            p.setBrush(BADGE)
             p.drawEllipse(QRectF(size - b, 0, b, b))
             p.setPen(QPen(QColor("#15171C"), max(1.0, size / 20)))
             x = size - b / 2
@@ -79,7 +90,7 @@ def app_icon() -> QIcon:
     return icon if not icon.isNull() else draw_icon(model.RECORDING)
 
 
-class LogWindow(QDialog):
+class LogWindow(theme.Themed, QDialog):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f"{APP_TITLE} {__version__}: log")
@@ -92,6 +103,7 @@ class LogWindow(QDialog):
         layout.addWidget(self.text)
         layout.addWidget(refresh)
         self.load()
+        self.retheme()
 
     def load(self):
         text = logs.tail(logs.LOG_DIR / "recorder.log", 300)
@@ -150,8 +162,7 @@ class Tray:
         """restart(): replaces the app with a newly installed version (run() makes it)."""
         self.app = app
         self.restart = restart
-        self.ink = None
-        self.draw_icons()
+        self.icons = {k: draw_icon(k) for k in (*DOTS, model.OFF)}
         self.tray = QSystemTrayIcon(self.icons[model.OFF])
         self.menu = QMenu()
         self.tray.setContextMenu(self.menu)
@@ -236,8 +247,6 @@ class Tray:
         self.status = state.read()
         self.service_state = self.service.current(force)
         view = model.describe(self.status, self.service_state)
-        if QGuiApplication.palette().color(QPalette.WindowText) != self.ink:
-            self.draw_icons()   # the desktop's theme changed
 
         self.tray.setIcon(self.icons[view.icon])
         self.tray.setToolTip("\n".join([f"{APP_TITLE}: {view.title}", *view.details]))
@@ -353,12 +362,6 @@ class Tray:
         if self.gui_settings.value("updates/told", "") != latest:
             self.gui_settings.setValue("updates/told", latest)
             self.tray.showMessage(APP_TITLE, f"Version {latest} is out.", self.icons[model.IDLE])
-
-    def draw_icons(self):
-        self.ink = QGuiApplication.palette().color(QPalette.WindowText)
-        self.icons = {k: draw_icon(k, self.ink) for k in (model.IDLE, model.RECORDING,
-                                                          model.PROCESSING, model.ATTENTION,
-                                                          model.OFF)}
 
     # ── Actions ──
 
@@ -607,6 +610,7 @@ def run(start_hidden: bool = False) -> int:
     # Matches the .desktop file's name, which is how Wayland taskbars find the icon.
     app.setDesktopFileName(f"{APP_NAME}-gui")
     app.setWindowIcon(app_icon())
+    theme.apply(app)
 
     lock = QLockFile(str(state.STATUS_FILE.parent / "gui.lock"))
     state.STATUS_FILE.parent.mkdir(parents=True, exist_ok=True)

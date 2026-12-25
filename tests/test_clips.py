@@ -419,6 +419,16 @@ def test_clearable_logs_keep_what_a_recording_or_wow_still_needs(tmp_path, monke
         assert clips.clearable_logs(logs, [rec]) == ([], 3)
     assert clips.clearable_logs(logs, [tmp_path / "moved.mkv"]) == ([old, waited_for], 1)
 
+    # Sibling WoW clients' Logs folders (_forever_ beside _retail_) are included too.
+    retail = tmp_path / "wow" / "_retail_" / "Logs"
+    forever = tmp_path / "wow" / "_forever_" / "Logs"
+    retail.mkdir(parents=True)
+    forever.mkdir(parents=True)
+    f_old = forever / "WoWCombatLog-102526_200000.txt"
+    f_old.write_text("x")
+    os.utime(f_old, (now - 86400, now - 86400))
+    assert clips.clearable_logs(retail, []) == ([f_old], 0)
+
 
 def test_key_rules_pick_which_keys_are_clipped(tmp_path):
     cfg = make_cfg(tmp_path)
@@ -485,7 +495,8 @@ def test_moments_are_cut_once_wow_is_closed(tmp_path, monkeypatch):
     os.utime(log, (end, end))
     (saved / "LinuxWoWRecorder.lua").write_text(
         f'LinuxWoWRecorderDB = {{\n["elites"] = {{\n[3068] = "elite",\n}},\n'
-        f'["levels"] = {{\n"{int(start + 230)}:12", -- [1]\n}},\n}}\n')
+        f'["levels"] = {{\n"{int(start + 230)}:12", -- [1]\n}},\n'
+        f'["notes"] = {{\n"{int(start + 130)};mark;{int(start + 130)};Saved moment", -- [1]\n}},\n}}\n')
 
     monkeypatch.setattr(clips, "find_wow", lambda: "Retail")   # still playing: moments wait
     [result] = process_pending(cfg)
@@ -495,7 +506,8 @@ def test_moments_are_cut_once_wow_is_closed(tmp_path, monkeypatch):
     monkeypatch.setattr(clips, "find_wow", lambda: None)
     [result] = process_pending(cfg)
     names = sorted(c.name for _, c in result.clips)
-    assert len(names) == 2
+    assert len(names) == 3
+    assert names.pop(1).endswith("Saved moment - Mulgore.mp4")   # though it isn't a setting
     assert names[0].endswith("Death - Mulgore.mp4")
     assert names[1].endswith("Elite Bristleback Chief + Level 12 - Mulgore.mp4")
     details = read_sidecar(cfg.clips_dir / names[1])
@@ -503,6 +515,8 @@ def test_moments_are_cut_once_wow_is_closed(tmp_path, monkeypatch):
     assert [m["kind"] for m in details["moments"]] == ["elite", "level"]
     assert details["moments"][0]["at"] == 40   # the fight began 10 s earlier, moment_seconds into the clip
     assert "moments" not in read_sidecar(cfg.processed_dir / rec.name)
+    session = read_sidecar(cfg.processed_dir / rec.name)
+    assert [(m["kind"], round(m["at"])) for m in session["marks"]] == [("mark", 130)]
     assert process_pending(cfg) == []   # done: not cut again
 
 
@@ -631,3 +645,117 @@ def test_recording_span_ignores_a_duration_that_isnt_one(tmp_path, monkeypatch):
         monkeypatch.setattr(clips.subprocess, "run",
                             lambda cmd, out=out, **kw: subprocess.CompletedProcess(cmd, 0, out, ""))
         assert clips.recording_span(rec) is None
+
+
+def _two_keys(tmp_path, monkeypatch, fails):
+    """A recording with a key called Good and one called Bad; cutting one in fails doesn't
+    work. Returns the config, the recording and the names cut_clip was asked for."""
+    cfg, rec = _one_run_recording(tmp_path, monkeypatch)
+    start = 1_800_000_000.0 - 2557
+    monkeypatch.setattr(clips, "find_runs", lambda *a: [
+        Run(name, start + at, start + at + 300, "+10 Completed", 300, level=10, result="completed")
+        for name, at in (("Good", 100), ("Bad", 900))])
+    asked = []
+
+    def cut(cfg, src, rec_start, rec_end, run, *rest):
+        asked.append(run.name)
+        if run.name in fails:
+            raise subprocess.TimeoutExpired("ffmpeg", 1800)
+        return cfg.clips_dir / clip_name(run, rec_start, rec_end)
+    monkeypatch.setattr(clips, "cut_clip", cut)
+    return cfg, rec, asked
+
+
+def test_a_retry_cuts_only_the_clips_that_failed(tmp_path, monkeypatch):
+    fails = {"Bad"}
+    cfg, rec, asked = _two_keys(tmp_path, monkeypatch, fails)
+    given = []
+
+    def names(results):
+        return [run.name for r in results for run, _ in r.clips]
+    [first] = process_pending(cfg, on_cut=given.extend)
+    assert names([first]) == ["Good"] and first.problem == "clip_failed" and rec.exists()
+    [again] = process_pending(cfg, on_cut=given.extend)
+    assert names([again]) == [] and again.problem == "clip_failed"
+    fails.clear()
+    [last] = process_pending(cfg, on_cut=given.extend)
+    assert names([last]) == ["Bad"] and last.problem is None
+    assert asked == ["Good", "Bad", "Bad", "Bad"] and len(given) == 2
+    assert not rec.exists() and list(cfg.sessions_dir.iterdir()) == []
+    details = read_sidecar(cfg.processed_dir / rec.name)
+    assert [r["dungeon"] for r in details["runs"]] == ["Good", "Bad"]   # both in Full sessions
+
+
+def test_clips_cut_before_a_stop_arent_cut_again(tmp_path, monkeypatch):
+    import threading
+    cfg, rec, asked = _two_keys(tmp_path, monkeypatch, set())
+    stop = threading.Event()
+    cut = clips.cut_clip
+
+    def one_then_stop(*a):
+        stop.set()
+        return cut(*a)
+    monkeypatch.setattr(clips, "cut_clip", one_then_stop)
+    process_pending(cfg, stop)
+    assert asked == ["Good"] and rec.exists()
+    process_pending(cfg)
+    assert asked == ["Good", "Bad"] and not rec.exists()
+
+
+def test_a_moment_that_fails_doesnt_repeat_the_others(tmp_path, monkeypatch):
+    from linux_wow_recorder.combatlog import Moment
+    cfg = make_cfg(tmp_path)
+    cfg.processed_dir.mkdir()
+    rec = cfg.processed_dir / "2026-10-12_14-07-45.mkv"
+    rec.write_bytes(b"x")
+    start = 1_800_000_000.0
+    clips.write_sidecar(rec, {"recording_start": start, "length": 600.0, "moments": "pending"})
+    found = [Run(n, start + at, start + at + 20, "Mulgore",
+                 moments=[Moment(start + at, "death", n)]) for n, at in
+             (("Good", 100), ("Bad", 300))]
+    monkeypatch.setattr(clips, "find_moments", lambda *a: found)
+    monkeypatch.setattr(clips, "add_death_hits", lambda *a: None)
+    fails, asked = {"Bad"}, []
+
+    def cut(cfg, src, rec_start, rec_end, run, *rest):
+        asked.append(run.name)
+        return None if run.name in fails else cfg.clips_dir / clip_name(run, rec_start, rec_end)
+    monkeypatch.setattr(clips, "cut_clip", cut)
+    process_pending(cfg)
+    fails.clear()
+    process_pending(cfg)
+    assert asked == ["Good", "Bad", "Bad"]
+    assert not {"moments", "cut"} & set(read_sidecar(rec))
+
+
+def test_cleanup_leaves_clips_after_clips_still_has_to_take(tmp_path, monkeypatch):
+    from linux_wow_recorder import handoff
+    monkeypatch.setattr(handoff, "WAITING_FILE", tmp_path / "after_clips.json")
+    cfg = make_cfg(tmp_path, clip_retention_days=7)
+    cfg.clips_dir.mkdir()
+    waiting, taken = cfg.clips_dir / "waiting.mp4", cfg.clips_dir / "taken.mp4"
+    for clip in (waiting, taken):
+        clip.write_bytes(b"x")
+        os.utime(clip, (1_000_000_000, 1_000_000_000))
+    handoff.add([waiting])
+    assert cleanup(cfg) == 1
+    assert waiting.exists() and not taken.exists()
+    handoff.done([waiting])
+    assert cleanup(cfg) == 1 and not waiting.exists()
+
+
+def test_notes_in_a_run_go_on_its_clips_timeline(tmp_path):
+    from linux_wow_recorder.addon import Note
+    cfg = make_cfg(tmp_path)
+    cfg.clips_dir.mkdir(parents=True, exist_ok=True)
+    rec = cfg.processed_dir / "2026-11-06_16-00-00.mkv"
+    clip = {"recording": rec.name, "clip_start": 1000.0, "clip_length": 600.0}
+    for name, details in (("a.mp4", clip), ("other.mp4", {**clip, "recording": "b.mkv"}),
+                          ("moment.mp4", {**clip, "kind": "moment"}),
+                          ("later.mp4", {**clip, "clip_start": 5000.0})):
+        clips.write_sidecar(cfg.clips_dir / name, details)
+    clips._mark_clips(cfg, rec, [Note(1100.0, "mark", 1100.0, "Saved moment")])
+    assert read_sidecar(cfg.clips_dir / "a.mp4")["marks"] == [
+        {"kind": "mark", "what": "Saved moment", "at": 100.0}]
+    assert not any("marks" in read_sidecar(cfg.clips_dir / n)
+                   for n in ("other.mp4", "moment.mp4", "later.mp4"))

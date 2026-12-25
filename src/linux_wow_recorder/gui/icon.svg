@@ -1,5 +1,22 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
-  <rect x="16" y="16" width="224" height="224" rx="52" fill="#1B1E25"/>
-  <circle cx="128" cy="128" r="70" fill="none" stroke="#E6E8EC" stroke-width="16"/>
-  <circle cx="128" cy="128" r="40" fill="#E5484D"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="night" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#34155c"/>
+      <stop offset="1" stop-color="#12071f"/>
+    </linearGradient>
+    <linearGradient id="ring" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#4be3ee"/>
+      <stop offset="0.5" stop-color="#a06bff"/>
+      <stop offset="1" stop-color="#ff4da6"/>
+    </linearGradient>
+    <linearGradient id="sun" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffc46c"/>
+      <stop offset="0.5" stop-color="#ff5c8a"/>
+      <stop offset="1" stop-color="#d93a9c"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="224" height="224" rx="52" fill="url(#night)"/>
+  <circle cx="128" cy="128" r="76" fill="#190a2c" stroke="url(#ring)" stroke-width="15"/>
+  <circle cx="128" cy="128" r="48" fill="url(#sun)"/>
+  <path d="M78 134h100v6H78zM78 148h100v8H78zM78 164h100v9H78z" fill="#190a2c"/>
 </svg>

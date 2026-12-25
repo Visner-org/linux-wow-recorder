@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from linux_wow_recorder import clips, config, daemon, portal, state
+from linux_wow_recorder import clips, config, daemon, handoff, portal, state
 
 
 class FakeRecorder:
@@ -23,6 +23,14 @@ class FakeRecorder:
         self.capture = None
         self.picking = False   # the screen-share dialog waits after each start
         self.waiting = False
+        self.no_cover = self.covering = self.crashed = False
+
+    @property
+    def uncovered(self):
+        return self.cfg.cover and self.running and not self.covering
+
+    def cover_failed(self):
+        return self.covering and self.crashed
 
     @property
     def capture_mode(self):
@@ -33,6 +41,7 @@ class FakeRecorder:
         if not self.works:
             return False
         self.file, self.running = output, True
+        self.covering = self.cfg.cover and not self.no_cover
         self.waiting = self.picking and self.capture_mode == "portal"
         return True
 
@@ -113,6 +122,7 @@ def make(tmp_path, monkeypatch):
         d.status = state.Status(tmp_path / "status.json")
         monkeypatch.setattr(state, "STATUS_FILE", tmp_path / "status.json")
         monkeypatch.setattr(state, "CONTROL_FILE", tmp_path / "control.json")
+        monkeypatch.setattr(handoff, "WAITING_FILE", tmp_path / "after_clips.json")
         return d, clock, disk
     return make
 
@@ -122,7 +132,7 @@ def blocking_process_pending(monkeypatch):
     (entered, release, calls)."""
     entered, release, calls = threading.Event(), threading.Event(), []
 
-    def fake(cfg, stop=None, in_use=lambda: None):
+    def fake(cfg, stop=None, in_use=lambda: None, on_cut=None):
         calls.append(in_use())
         entered.set()
         assert release.wait(5)
@@ -190,7 +200,7 @@ def test_the_recording_being_written_is_never_cut(make, monkeypatch):
 def test_a_crash_while_cutting_is_not_fatal(make, monkeypatch):
     d, _, _ = make()
 
-    def broken(cfg, stop=None, in_use=lambda: None):
+    def broken(cfg, stop=None, in_use=lambda: None, on_cut=None):
         raise RuntimeError("ffprobe exploded")
     monkeypatch.setattr(daemon, "process_pending", broken)
     d.start_cutting()
@@ -258,7 +268,7 @@ def test_a_window_lost_many_times_is_never_ignored(make):
 
 def test_session_ended_is_sent_when_the_window_closes_before_wow(make, monkeypatch):
     d, clock, _ = make()
-    monkeypatch.setattr(daemon, "process_pending", lambda cfg, stop=None, in_use=None: [])
+    monkeypatch.setattr(daemon, "process_pending", lambda cfg, stop=None, in_use=None, on_cut=None: [])
     d.start_session("Retail", "Wow.exe", pid=100)
     d.recorder.lost = True
     d.check_session(100)
@@ -398,7 +408,7 @@ def test_run_records_a_session_and_cuts_it(make, monkeypatch):
             d._stop.set()
             return None
 
-    def fake_pending(cfg, stop=None, in_use=lambda: None):
+    def fake_pending(cfg, stop=None, in_use=lambda: None, on_cut=None):
         if d.session is None and d.notifier.sent[-1:] == ["session_ended"]:
             cut.set()
         return []
@@ -413,7 +423,7 @@ def test_run_records_a_session_and_cuts_it(make, monkeypatch):
 def test_un_cut_recordings_past_retention_are_reported_once(make, monkeypatch):
     stale = [Path("/out/sessions/2026-01-01_20-00-00.mkv")]
     d, _, _ = make(stale=stale)
-    monkeypatch.setattr(daemon, "process_pending", lambda cfg, stop=None, in_use=None: [])
+    monkeypatch.setattr(daemon, "process_pending", lambda cfg, stop=None, in_use=None, on_cut=None: [])
     d.finish()
     d.finish()
     assert d.notifier.sent == ["clip_failed"]
@@ -439,7 +449,7 @@ def test_pause_and_resume_this_session(make, monkeypatch):
     state.request_pause(True)
     d.end_session()                            # the pause was for this session only
     assert not state.CONTROL_FILE.exists()
-    monkeypatch.setattr(daemon, "process_pending", lambda cfg, stop=None, in_use=None: [])
+    monkeypatch.setattr(daemon, "process_pending", lambda cfg, stop=None, in_use=None, on_cut=None: [])
     wait_for_cutter(d)
     d.start_session("Retail", "Wow.exe")
     d.check_session()
@@ -538,7 +548,7 @@ def test_quitting_wow_isnt_reported_as_a_lost_window(make, monkeypatch):
     d.check_session(100)
     clock.now += 5
     d.check_session(100)
-    monkeypatch.setattr(daemon, "process_pending", lambda cfg, stop=None, in_use=None: [])
+    monkeypatch.setattr(daemon, "process_pending", lambda cfg, stop=None, in_use=None, on_cut=None: [])
     d.end_session()                            # ...then the process, within two polls
     wait_for_cutter(d)
     assert d.status.data["problem"] is None
@@ -721,7 +731,7 @@ def test_nothing_picked_sends_no_session_messages(make):
     d, _, _ = make()
     d.recorder.picking = True
     d.start_session("Retail", "Wow.exe", pid=100)
-    d.recorder.running = False   # the dialog was closed
+    d.recorder.running, d.recorder.was_canceled = False, True   # the dialog was closed
     d.check_session(100)
     d.end_session()
     assert d.notifier.sent == []
@@ -731,7 +741,7 @@ def test_closing_the_dialog_without_a_pick_ends_this_sessions_recording(make):
     d, _, _ = make()
     d.recorder.picking = True
     d.start_session("Retail", "Wow.exe", pid=100)
-    d.recorder.running = False                 # the dialog was cancelled
+    d.recorder.running, d.recorder.was_canceled = False, True   # the dialog was cancelled
     for _ in range(3):
         d.check_session(100)
     assert d.recorder.starts == 1              # no dialog again and again
@@ -742,7 +752,7 @@ def test_wow_closed_while_waiting_isnt_a_recorded_session(make, monkeypatch):
     d, _, _ = make()
     d.recorder.picking = True
     d.start_session("Retail", "Wow.exe", pid=100)
-    monkeypatch.setattr(daemon, "process_pending", lambda cfg, stop=None, in_use=None: [])
+    monkeypatch.setattr(daemon, "process_pending", lambda cfg, stop=None, in_use=None, on_cut=None: [])
     d.end_session()
     wait_for_cutter(d)
     assert "session_ended" not in d.notifier.sent
@@ -1058,3 +1068,161 @@ def test_keys_arent_cut_mid_session_when_turned_off(make, monkeypatch):
     d.start_session("Retail", "Wow.exe", pid=100)
     clock.now += daemon.CUT_CHECK_INTERVAL
     d.check_keys_done()
+
+
+# ── What the audit of 1.3.17 found ──
+
+def test_recording_after_low_disk_space_is_restarted_when_it_dies(make):
+    d, clock, disk = make()
+    d.start_session("Retail", "Wow.exe", 7)
+    disk.free = 1.0
+    clock.now += daemon.DISK_CHECK_INTERVAL
+    d.check_session(7)
+    assert not d.recorder.running and d.session.disk_stopped
+    disk.free = 100.0
+    for pause in (True, False):         # room again, and the user resumes
+        assert state.request_pause(pause) is None
+        d.check_session(7)
+    assert d.recorder.running and d.recorder.starts == 2
+    d.recorder.running = False          # it dies
+    d.check_session(7)
+    assert d.recorder.running and d.recorder.starts == 3
+
+
+def test_a_recorder_dying_while_the_dialog_waits_is_restarted(make):
+    d, _, _ = make()
+    d.recorder.picking = True
+    d.start_session("Retail", "Wow.exe", pid=100)
+    d.recorder.running = False          # by itself: nobody closed the dialog
+    d.check_session(100)
+    assert d.recorder.starts == 2 and d.status.data["problem"] == daemon.PICK_PROBLEM
+    d.recorder.waiting = False          # picked
+    d.check_session(100)
+    assert d.status.data["state"] == state.RECORDING and d.status.data["problem"] is None
+
+
+def test_the_dialog_comes_back_only_a_few_times(make):
+    d, _, _ = make()
+    d.recorder.picking = True
+    d.start_session("Retail", "Wow.exe", pid=100)
+    for _ in range(10):
+        d.recorder.running = False
+        d.check_session(100)
+    assert d.recorder.starts == 1 + daemon.MAX_RESTARTS and d.session.declined
+
+
+def hook_daemon(make, monkeypatch, tmp_path, script):
+    """A Daemon whose after_clips runs script (sh), and next(name, ...): a session's end that cut
+    those clips."""
+    d, _, _ = make()
+    hook = tmp_path / "hook.sh"
+    hook.write_text(f"#!/bin/sh\ncd {tmp_path}\necho \"$#\" >> calls\n{script}\n")
+    hook.chmod(0o755)
+    d.cfg.after_clips = str(hook)
+    d.cfg.clips_dir.mkdir(parents=True)
+
+    def session(*names):
+        def pending(cfg, stop=None, in_use=None, on_cut=None):
+            new = [cfg.clips_dir / n for n in names]
+            for clip in new:
+                clip.write_bytes(b"x")
+            if new:
+                on_cut(new)
+            return []
+        monkeypatch.setattr(daemon, "process_pending", pending)
+        d.finish()
+        for t in d._hooks:
+            t.join(10)
+    return d, session, lambda: (tmp_path / "calls").read_text().split()
+
+
+def test_a_failed_after_clips_gets_the_clips_again(make, monkeypatch, tmp_path):
+    d, session, calls = hook_daemon(make, monkeypatch, tmp_path, '[ -e up ] && rm "$@"')
+    session("a.mp4")
+    assert d.notifier.sent == ["hook_failed"]
+    session("b.mp4")                    # still down: both
+    (tmp_path / "up").touch()
+    session()                           # nothing new, but these wait
+    assert calls() == ["1", "2", "2"] and not list(d.cfg.clips_dir.iterdir())
+    session()
+    assert calls() == ["1", "2", "2"]   # taken: not again
+    assert not handoff.WAITING_FILE.exists()
+
+
+def test_clips_an_interrupted_after_clips_had_wait_for_the_next_service(make, monkeypatch, tmp_path):
+    d, session, calls = hook_daemon(make, monkeypatch, tmp_path, "exit 143")
+    monkeypatch.setattr(d.notifier, "flush", lambda timeout: None)
+    clip = d.cfg.clips_dir / "a.mp4"
+    clip.write_bytes(b"x")
+    d.clips_cut([clip])
+    d._stop.set()
+    d.run_hook([clip])                  # killed with the service: no failure message
+    assert d.notifier.sent == [] and handoff.waiting() == [clip]
+    d._stop.clear()                     # as the next service finds it
+    session()
+    assert calls() == ["1", "1"]
+
+
+def test_clips_being_handed_over_arent_handed_over_twice(make, monkeypatch, tmp_path):
+    d, session, calls = hook_daemon(make, monkeypatch, tmp_path, "true")
+    clip = d.cfg.clips_dir / "a.mp4"
+    clip.write_bytes(b"x")
+    d.clips_cut([clip])
+    d._handing.add(clip)                # an earlier command still has it
+    session("b.mp4")
+    assert calls() == ["1"] and handoff.waiting() == [clip]
+
+
+def test_after_clips_failing_for_a_week_gives_up(make, monkeypatch, tmp_path):
+    d, session, calls = hook_daemon(make, monkeypatch, tmp_path, "false")
+    session("a.mp4")
+    now = handoff.time.time() + handoff.GIVE_UP_AFTER + 60
+    monkeypatch.setattr(handoff, "time", Clock(now))
+    session()                           # one more try
+    session()
+    assert calls() == ["1", "1"] and (d.cfg.clips_dir / "a.mp4").exists()
+
+
+def test_waiting_clips_on_an_unmounted_drive_arent_forgotten(make, tmp_path):
+    make()
+    folder = tmp_path / "drive"
+    folder.mkdir()
+    (folder / "a.mp4").write_bytes(b"x")
+    handoff.add([folder / "a.mp4", folder / "b.mp4"])   # b was deleted
+    assert handoff.waiting() == [folder / "a.mp4"]
+    folder.rename(tmp_path / "away")
+    assert handoff.waiting() == []
+    (tmp_path / "away").rename(folder)
+    assert handoff.waiting() == [folder / "a.mp4"]
+
+
+# ── Covering the chat ──
+
+def test_recording_without_the_cover_is_said_once_and_stays_up(make):
+    d, clock, _ = make()
+    d.cfg.cover = True
+    d.start_session("Retail", "Wow.exe", pid=100)
+    assert d.recorder.covering and d.status.data["problem"] is None
+    d.recorder.running, d.recorder.crashed = False, True   # the cover crashed it
+    d.check_session(100)
+    assert d.recorder.running and d.recorder.no_cover
+    assert d.status.data["state"] == state.RECORDING
+    assert d.status.data["problem"] == daemon.COVER_PROBLEM
+    told = d.notifier.sent.count("recording_failed")
+    d.recorder.running = False
+    d.check_session(100)
+    assert d.status.data["problem"] == daemon.COVER_PROBLEM
+    assert d.notifier.sent.count("recording_failed") == told
+    d.end_session()
+    d.start_session("Retail", "Wow.exe", pid=200)   # the next session tries again
+    assert d.recorder.covering and d.status.data["problem"] is None
+
+
+def test_the_cover_is_dropped_when_the_recorder_keeps_dying(make):
+    d, clock, _ = make()
+    d.cfg.cover = True
+    d.start_session("Retail", "Wow.exe", pid=100)
+    for dropped in (False, True):   # once can be anything
+        d.recorder.running = False
+        d.check_session(100)
+        assert d.recorder.no_cover == dropped

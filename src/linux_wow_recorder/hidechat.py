@@ -65,25 +65,33 @@ def render_nodes() -> list[str]:
     return sorted(str(p) for p in Path("/dev/dri").glob("renderD*"))
 
 
+def encoders(picture: str, rate: list[str], preset: str = "p1") -> list[tuple[list[str], list[str]]]:
+    """ffmpeg's arguments to encode the video with the filters `picture`, for each encoder to
+    try in order until one works: NVIDIA, then VA-API on each GPU (AMD, Intel), then the CPU.
+    Each is (those before the input, those after it)."""
+    found = [([], ["-vf", picture, "-c:v", "h264_nvenc", "-preset", preset, *rate])]
+    for node in render_nodes():
+        found.append((["-vaapi_device", node],
+                      ["-vf", f"{picture},format=nv12,hwupload", "-c:v", "h264_vaapi", *rate]))
+    for encoder in ("libx264", "libopenh264"):
+        found.append(([], ["-vf", picture, "-c:v", encoder,
+                           *(["-preset", "veryfast"] if encoder == "libx264" else []), *rate]))
+    return found
+
+
+# -progress prints how far it got, for a progress bar.
+FFMPEG = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-progress", "pipe:1",
+          "-nostats"]
+
+
 def commands(clip: Path, part: Path, box: Box, bitrate: int) -> list[list[str]]:
-    """ffmpeg commands to try in order until one works: NVIDIA, then VA-API on each GPU (AMD,
-    Intel), then the CPU. -progress prints how far it got, for a progress bar."""
+    """ffmpeg commands to try in order until one works (encoders)."""
     rate = ["-b:v", str(bitrate), "-maxrate", str(int(bitrate * 1.5)),
             "-bufsize", str(bitrate * 2)]
-    start = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-             "-progress", "pipe:1", "-nostats"]
     end = ["-map", "0:v:0", "-map", "0:a?", "-c:a", "copy", "-movflags", "+faststart",
            "-f", "mp4", str(part)]
-    tries = [[*start, "-i", str(clip), "-vf", drawbox(box), "-c:v", "h264_nvenc",
-              "-preset", "p1", *rate, *end]]
-    for node in render_nodes():
-        tries.append([*start, "-vaapi_device", node, "-i", str(clip),
-                      "-vf", f"{drawbox(box)},format=nv12,hwupload", "-c:v", "h264_vaapi",
-                      *rate, *end])
-    for encoder in ("libx264", "libopenh264"):
-        tries.append([*start, "-i", str(clip), "-vf", drawbox(box), "-c:v", encoder,
-                      *(["-preset", "veryfast"] if encoder == "libx264" else []), *rate, *end])
-    return tries
+    return [[*FFMPEG, *before, "-i", str(clip), *after, *end]
+            for before, after in encoders(drawbox(box), rate)]
 
 
 def frame_command(clip: Path, at: float, out: Path) -> list[str]:

@@ -20,6 +20,10 @@ linux-wow-recorder-gui = "linux_wow_recorder.gui:main"
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+# Built by tools/build-cover.sh and kept out of git; without it the app builds its own.
+[tool.hatch.build]
+artifacts = ["src/linux_wow_recorder/cover/*.so"]
+
 [tool.hatch.version]
 path = "src/linux_wow_recorder/__init__.py"
 

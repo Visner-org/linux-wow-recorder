@@ -41,7 +41,13 @@ RAID_CHOICES = {"all": "Every pull, kills and wipes", "kills": "Kills only", "of
 MOMENTS = {
     "death": "My deaths",
     "level": "Level-ups (needs the WoW addon)",
-    "elite": "Elite and rare kills in the open world (needs the WoW addon)",
+    "rare": "Rare and world boss kills in the open world (needs the WoW addon)",
+    "normal_elite": "Elite kills in the open world (needs the WoW addon)",
+    "duel": "My duels (untested; needs the WoW addon)",
+    "achievement": "Achievements (needs the WoW addon)",
+    "quest": "Important and legendary quests done (needs the WoW addon)",
+    "mount": "New mounts (needs the WoW addon)",
+    "loot": "Legendary loot; in Classic games epics too (needs the WoW addon)",
 }
 
 # [clips_window]: what the clips window shows, each on by default. key -> what Settings calls it.
@@ -49,7 +55,7 @@ CLIPS_WINDOW = {
     "raids": "Raids view",
     "tales": "Talebound view",
     "full_sessions": "Full sessions view",
-    "moments": "Moments view (deaths, level-ups, elite kills)",
+    "moments": "Moments view (deaths, level-ups, duels, saved moments)",
     "hide_chat": "Hide chat button",
     "highlights": "Highlight button (save part of a clip)",
     "youtube": "Upload to YouTube button",
@@ -74,10 +80,17 @@ def game_sound(audio: list[str]) -> str:
     return "desktop" if "default_output" in sources else "none"
 
 
-def audio_tracks(game: str, mic: bool) -> list[str]:
-    """The audio list for a GAME_SOUND choice, with the microphone as its own track."""
+def audio_app(audio: list[str]) -> str:
+    """The other program recorded as a track of its own ("app:Discord"), or ""."""
+    return next((t.strip()[4:] for t in audio
+                 if t.strip().startswith("app:") and "|" not in t), "")
+
+
+def audio_tracks(game: str, mic: bool, app: str = "") -> list[str]:
+    """The audio list for a GAME_SOUND choice, with the microphone and another program's sound
+    as tracks of their own."""
     tracks = {"wow": [WOW_SOUND], "desktop": ["default_output"]}.get(game, [])
-    return tracks + ["default_input"] if mic else tracks
+    return [*tracks, *(["default_input"] if mic else []), *([f"app:{app}"] if app else [])]
 
 
 DEFAULTS = {
@@ -90,6 +103,9 @@ DEFAULTS = {
         "quality": "",
         "audio": [WOW_SOUND],
         "extra_args": [],
+        "cover": False,
+        "cover_boxes": [],
+        "cover_picture": "",
     },
     "clips": {"pad_before": 10, "pad_after": 15, "min_run_minutes": 5, "raids": "all",
               "cut_after_runs": True, "key_min_level": 0, "key_min_time_left": "",
@@ -151,6 +167,9 @@ class Config:
     key_max_time_left: float | None = None
     moments: list[str] = field(default_factory=lambda: list(MOMENTS))   # MOMENTS keys
     moment_seconds: int = 30      # video kept either side of a moment
+    cover: bool = False           # cover_boxes are drawn over the recording (cover/)
+    cover_boxes: list[str] = field(default_factory=list)   # "x,y,w,h", fractions of the picture
+    cover_picture: str = ""       # drawn in the boxes instead of black
     # What the clips window shows (CLIPS_WINDOW keys); only the desktop app reads it.
     clips_window: dict[str, bool] = field(default_factory=lambda: {k: True for k in CLIPS_WINDOW})
 
@@ -224,7 +243,12 @@ def _moments(value) -> list[str]:
 
 
 def _upgrade(data: dict) -> dict:
-    """Older configs had one webhook_url; it becomes the first entry of webhook_urls."""
+    """Older configs had one webhook_url; it becomes the first entry of webhook_urls. Their
+    "elite" moments meant rare kills too: it becomes "rare" and "normal_elite"."""
+    c = data.get("clips")
+    if isinstance(c, dict) and isinstance(c.get("moments"), list) and "elite" in c["moments"]:
+        new = [k for v in c["moments"] for k in (("rare", "normal_elite") if v == "elite" else (v,))]
+        c["moments"] = list(dict.fromkeys(new))
     d = data.get("discord")
     if isinstance(d, dict) and "webhook_url" in d and "webhook_urls" not in d:
         old = str(d.pop("webhook_url")).strip()
@@ -255,6 +279,9 @@ def from_dict(data: dict) -> Config:
             quality=str(r["quality"]).strip(),
             audio=_list(r["audio"]),
             extra_args=_list(r["extra_args"]),
+            cover=bool(r["cover"]),
+            cover_boxes=_list(r["cover_boxes"]),
+            cover_picture=str(r["cover_picture"]).strip(),
             pad_before=_at_least(int(c["pad_before"]), 0, "pad_before"),
             pad_after=_at_least(int(c["pad_after"]), 0, "pad_after"),
             min_run_minutes=_at_least(int(c["min_run_minutes"]), 0, "min_run_minutes"),
@@ -414,6 +441,12 @@ quality = {_toml(r["quality"])}
 audio = {_toml(r["audio"])}
 # Passed to gpu-screen-recorder as they are, e.g. ["-q", "very_high", "-k", "hevc"]
 extra_args = {_toml(r["extra_args"])}
+# Cover parts of the picture (your chat) while recording. Each box is "x,y,width,height" as
+# fractions of the picture: "0,0.7,0.25,0.3" is the bottom left. Settings draws them for you.
+cover = {_toml(bool(r["cover"]))}
+cover_boxes = {_toml(r["cover_boxes"])}
+# A picture to cover them with; "" = black
+cover_picture = {_toml(r["cover_picture"])}
 
 [clips]
 # Seconds of video kept before and after each run
@@ -432,8 +465,10 @@ key_min_level = {_toml(c["key_min_level"])}
 # is over time (-5 = up to 5 minutes over). "" = no limit
 key_min_time_left = {_toml(c["key_min_time_left"])}
 key_max_time_left = {_toml(c["key_max_time_left"])}
-# Short clips outside dungeons: "death" (yours), "level" (level-ups) and "elite" (elite and
-# rare kills in the open world). The last two need the WoW addon. [] = none
+# Short clips outside dungeons: "death" (yours), "level" (level-ups), "rare" (rare and world
+# boss kills) and "normal_elite" (elite kills) in the open world, "duel", "achievement", "quest"
+# (important and legendary ones), "mount" (new ones) and "loot" (legendary). All but "death" need
+# the WoW addon. [] = none; moments saved with the addon's key are always clipped
 moments = {_toml(c["moments"])}
 # Seconds of video either side of a moment
 moment_seconds = {_toml(c["moment_seconds"])}
