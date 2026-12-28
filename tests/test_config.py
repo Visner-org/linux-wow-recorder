@@ -191,9 +191,14 @@ def test_wildstar_is_off_until_asked_for_and_survives_saving(tmp_path):
     cfg = config.load(path)
     assert not cfg.wildstar and cfg.wildstar_dir is None and not cfg.wildstar_after_clips
     data = config.load_raw(path)
-    data["wildstar"] = {"enabled": True, "data_dir": "~/x", "cover_chat": False, "after_clips": True}
+    data["wildstar"] = {"enabled": True, "data_dir": "~/x", "fights": "best", "cover_chat": False,
+                        "after_clips": True}
     config.save(data, path)
     cfg = config.load(path)
     assert cfg.wildstar and cfg.wildstar_dir == Path("~/x").expanduser()
-    assert not cfg.wildstar_cover and cfg.wildstar_after_clips
+    assert not cfg.wildstar_cover and cfg.wildstar_after_clips and cfg.wildstar_fights == "best"
     assert config.load_raw(path)["wildstar"] == data["wildstar"]
+    data["wildstar"]["fights"] = "some"
+    config.save(data, path)
+    with pytest.raises(config.ConfigError, match="all, best"):
+        config.load(path)

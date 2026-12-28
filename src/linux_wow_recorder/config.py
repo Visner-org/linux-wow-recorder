@@ -64,6 +64,10 @@ def choose_games(data: dict, choice: str):
 # [clips] raids: which raid boss pulls get a clip.
 RAID_CHOICES = {"all": "Every pull, kills and wipes", "kills": "Kills only", "off": "None"}
 
+# [wildstar] fights: which of WildStar's fights get a clip.
+FIGHTS_ALL, FIGHTS_BEST = "all", "best"
+FIGHT_CHOICES = {FIGHTS_ALL: "Every fight", FIGHTS_BEST: "Only bosses, deaths and multi-kills"}
+
 # [clips] moments: the short clips of things outside dungeon runs. key -> what Settings calls it.
 MOMENTS = {
     "death": "My deaths",
@@ -155,7 +159,8 @@ DEFAULTS = {
     # On, so a config from before 2.0.1, which has no [wow], works as it did.
     "wow": {"enabled": True},
     # Off, so nothing changes for those who only play WoW.
-    "wildstar": {"enabled": False, "data_dir": "", "cover_chat": True, "after_clips": False},
+    "wildstar": {"enabled": False, "data_dir": "", "fights": FIGHTS_ALL, "cover_chat": True,
+                 "after_clips": False},
     "daemon": {"poll_interval": 5},
     "logging": {"detailed": False},
 }
@@ -204,6 +209,7 @@ class Config:
     wow: bool = True              # WoW is recorded
     wildstar: bool = False        # WildStar is recorded
     wildstar_dir: Path | None = None   # its data folder: …/AppData/Roaming/NCSOFT/WildStar
+    wildstar_fights: str = FIGHTS_ALL   # which fights get a clip: "all" or "best"
     wildstar_cover: bool = True   # cover (above) goes for WildStar too
     wildstar_after_clips: bool = False   # after_clips gets WildStar's clips too
     # What the clips window shows (CLIPS_WINDOW keys); only the desktop app reads it.
@@ -262,6 +268,12 @@ def _webhooks(value) -> list[str]:
     if len(urls) > MAX_WEBHOOKS:
         raise ConfigError(f"{len(urls)} webhooks; at most {MAX_WEBHOOKS}")
     return urls
+
+
+def _fights(value) -> str:
+    if value not in FIGHT_CHOICES:
+        raise ConfigError(f"fights = {value!r}; it's one of {', '.join(FIGHT_CHOICES)}")
+    return value
 
 
 def _raids(value) -> str:
@@ -350,6 +362,7 @@ def from_dict(data: dict) -> Config:
             wow=bool(data["wow"]["enabled"]),
             wildstar=bool(data["wildstar"]["enabled"]),
             wildstar_dir=_path(str(data["wildstar"]["data_dir"]).strip()),
+            wildstar_fights=_fights(data["wildstar"]["fights"]),
             wildstar_cover=bool(data["wildstar"]["cover_chat"]),
             wildstar_after_clips=bool(data["wildstar"]["after_clips"]),
             clips_window={k: bool(v) for k, v in data["clips_window"].items()},
@@ -573,6 +586,8 @@ enabled = {_toml(bool(data["wow"]["enabled"]))}
 enabled = {_toml(bool(w["enabled"]))}
 # WildStar's data folder, in its Wine prefix: ".../AppData/Roaming/NCSOFT/WildStar"
 data_dir = {_toml(w["data_dir"])}
+# Which fights get a clip: "all", or "best" for only bosses, your deaths and multi-kills
+fights = {_toml(w["fights"])}
 # With both games: cover the chat (cover, above) in WildStar too. The boxes are the same ones
 cover_chat = {_toml(bool(w["cover_chat"]))}
 # With both games: give WildStar's clips to the after_clips command too

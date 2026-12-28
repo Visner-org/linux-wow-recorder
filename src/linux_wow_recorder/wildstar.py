@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .addon import INSTALLED, MISSING, OLD
 from .combatlog import MOMENT_DEATH, Death, Encounter, Moment, Run, group_moments
-from .config import STATE_DIR
+from .config import FIGHTS_ALL, STATE_DIR
 from .detect import _args
 
 log = logging.getLogger(__name__)
@@ -58,6 +58,8 @@ RELOAD = 300
 SHORTEST = 60                      # a shorter stay is no dungeon
 # A foe marked in a dungeon's clip: this many times the health usual there, or this rank.
 TOUGH_HEALTH, TOUGH_RANK = 3, 4
+# Outside dungeons, a foe of this rank counts as a boss (the game's ranks: 4 Superior, 5 Prime).
+BOSS_RANK = 4
 
 Note = tuple[float, str, str]   # time, kind, text
 
@@ -257,9 +259,15 @@ class Fight:
     foes: list[str] = field(default_factory=list)
     kills: list[tuple[float, str]] = field(default_factory=list)
     deaths: list[tuple[float, str]] = field(default_factory=list)   # the player's own
+    boss: bool = False              # a foe of BOSS_RANK or more was killed
+
+    @property
+    def stands_out(self) -> bool:
+        return self.boss or bool(self.deaths) or len(self.kills) > 1
 
 
 _FOE = re.compile(r"(.*) id \S+ type (.*?) rank ")
+_RANK = re.compile(r"(.*) id \S+ type .*? rank (\d+)")
 
 
 def _units(notes: Iterable[Note]) -> tuple[set[str], set[str], set[str]]:
@@ -286,6 +294,7 @@ def find_fights(notes: Iterable[Note]) -> list[Fight]:
     now: Fight | None = None
     zone, last = "", 0.0
     foes: list[tuple[float, str]] = []   # seen before the player was in combat
+    ranks: dict[str, int] = {}           # by name, as last seen: a kill's note has no rank
 
     def close(end: float):
         nonlocal now
@@ -294,6 +303,8 @@ def find_fights(notes: Iterable[Note]) -> list[Fight]:
         now = None
 
     for t, kind, text in notes:
+        if kind == "foe" and (m := _RANK.match(text)):
+            ranks[m[1]] = int(m[2])
         if kind in ("start", "load") and now:
             close(last)
         if kind == "start":
@@ -310,6 +321,7 @@ def find_fights(notes: Iterable[Note]) -> list[Fight]:
             name, _, killer = text.rpartition(" by ")
             if name in mobs:
                 now.kills.append((t, name))
+                now.boss = now.boss or ranks.get(name, 0) >= BOSS_RANK
             elif killer in own and name not in own:
                 now.kills.append((t, A_PLAYER if name in players else "something"))
         elif kind == "death" and now and text.endswith(" (me)"):
@@ -322,11 +334,13 @@ def find_fights(notes: Iterable[Note]) -> list[Fight]:
     return fights
 
 
-def find_runs(notes: Iterable[Note], rec_start: float, rec_end: float) -> list[Run]:
-    """A Run (a moment clip) per fight in the recording, or per few that are close together."""
+def find_runs(notes: Iterable[Note], rec_start: float, rec_end: float,
+              which: str = FIGHTS_ALL) -> list[Run]:
+    """A Run (a moment clip) per fight in the recording, or per few that are close together.
+    which: FIGHTS_ALL, or FIGHTS_BEST for only those that stand out."""
     found: list[Moment] = []
     for f in find_fights(notes):
-        if f.end < rec_start or f.start > rec_end:
+        if f.end < rec_start or f.start > rec_end or which != FIGHTS_ALL and not f.stands_out:
             continue
         moments = [Moment("kill", t, f"Killed {name}", f.zone, f.start, end=f.end)
                    for t, name in f.kills]

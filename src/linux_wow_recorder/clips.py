@@ -652,7 +652,7 @@ def _process_wildstar(cfg: Config, src: Path, rec_start: float, rec_end: float,
         result.detail = (f"No Fight Notes cover `{src.name}`. Is the add-on on in WildStar? "
                          f"{_kept_for(cfg)}")
         return result
-    fights = [r for r in wildstar.find_runs(notes, rec_start, rec_end)
+    fights = [r for r in wildstar.find_runs(notes, rec_start, rec_end, cfg.wildstar_fights)
               if clip_window(cfg, rec_start, rec_end, r)]
     try:
         dungeons = [r for r in wildstar.find_dungeons(notes, rec_start, rec_end)
@@ -695,7 +695,8 @@ def _process_wildstar(cfg: Config, src: Path, rec_start: float, rec_end: float,
             result.detail = f"A clip from `{src.name}` couldn't be cut; trying again later."
         return result
     marks = [{"kind": m.kind, "what": m.what, "at": round(m.time - rec_start, 1)}
-             for run in fights for m in run.moments if rec_start <= m.time <= rec_end]
+             for run in wildstar.find_runs(notes, rec_start, rec_end)   # those without a clip too
+             for m in run.moments if rec_start <= m.time <= rec_end]
     _move_done(cfg, src, {**session_details(rec_start, rec_end, dungeons, src),
                           "game": wildstar.NAME, "marks": marks})
     return result

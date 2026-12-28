@@ -650,6 +650,12 @@ class SettingsWindow(theme.Themed, QDialog):
         self.show_wildstar_addon()
         form = _form()
         form.addRow("WildStar's folder", _field(row, self.check_label("wildstar_dir")))
+        self.wildstar_fights = QComboBox()
+        for value, label in config.FIGHT_CHOICES.items():
+            self.wildstar_fights.addItem(label, value)
+        self.wildstar_fights.setCurrentIndex(
+            max(0, self.wildstar_fights.findData(self.data["wildstar"]["fights"])))
+        form.addRow("Fight clips", self.wildstar_fights)
         form.addRow("Fight Notes", _field(buttons, _hint(
             "A small add-on for WildStar. It writes down your fights and deaths, and the clips are "
             "cut by that when WildStar closes.")))
@@ -1444,6 +1450,7 @@ class SettingsWindow(theme.Themed, QDialog):
         if self.game:
             config.choose_games(d, self.game)
         d["wildstar"] = {**d["wildstar"], "data_dir": self.wildstar_dir.text().strip(),
+                         "fights": self.wildstar_fights.currentData(),
                          "cover_chat": self.wildstar_cover.isChecked(),
                          "after_clips": self.wildstar_after_clips.isChecked()}
         if hasattr(self, "window_parts"):   # not in the first-run wizard

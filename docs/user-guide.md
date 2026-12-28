@@ -66,7 +66,7 @@ And in WoW:
 ### Nobara or Fedora (RPM)
 
 ```bash
-sudo dnf install ./linux-wow-recorder-2.0.1-1.fc44.noarch.rpm
+sudo dnf install ./linux-wow-recorder-2.0.2-1.fc44.noarch.rpm
 ```
 
 This brings in ffmpeg and Qt, and on Nobara gpu-screen-recorder. Open **Linux WoW Recorder**
@@ -107,7 +107,7 @@ For Ubuntu 25.10+ (26.04 tested) and Debian 13. Download the `.deb` from
 [Releases](https://github.com/Visner-org/linux-wow-recorder/releases), then:
 
 ```bash
-sudo apt install ./linux-wow-recorder_2.0.1-1_all.deb
+sudo apt install ./linux-wow-recorder_2.0.2-1_all.deb
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 flatpak install --user flathub com.dec05eba.gpu_screen_recorder
 ```
@@ -585,6 +585,9 @@ The app writes only inside your output folder:
 You get a clip of each fight: what you killed, or what you fought if it got away, and your deaths.
 Fights close together share a clip. Only mobs are named, never other players.
 
+**Too many clips?** Settings > **Game and capture** > **Fight clips** > **Only bosses, deaths and
+multi-kills**. Bosses are the game's Superior and Prime foes; a multi-kill is two or more in one fight.
+
 **Set it up:** pick **WildStar** or **Both** where setup asks which game you play, or at the top of
 Settings > **Game and capture**.
 
@@ -602,7 +605,7 @@ play both games, two buttons above them switch between WoW and WildStar.
 **Dungeons:** one clip of the whole run, with your deaths and the toughest foes marked. Adventures,
 expeditions, raids and battlegrounds get one too. Nobody has recorded one yet, so which part was the
 dungeon is worked out from what the game tells the add-on: a place the app doesn't know is marked
-"Best guess". Every fight in it has its own clip either way.
+"Best guess". The fights in it have their own clips either way (those **Fight clips** allows).
 
 **Dungeon missing or wrong?** Click **Dungeon missing or wrong? Tell us** under Dungeons, or in
 Settings > About. It makes a text file, shows you where it is and opens the project's issues page:

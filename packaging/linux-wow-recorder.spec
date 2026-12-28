@@ -67,6 +67,9 @@ if [ "$1" -eq 0 ]; then
 fi
 
 %changelog
+* Mon Dec 28 2026 Linux WoW Recorder - 2.0.2-1
+- WildStar: choose which fights get a clip, every one or only bosses, deaths and multi-kills
+
 * Sun Dec 27 2026 Linux WoW Recorder - 2.0.1-1
 - Setup asks which game you play: WoW, WildStar or both. Change it at the top of Settings
 - WildStar only: no WoW settings or views, and the Cosmic Toon theme until you pick one

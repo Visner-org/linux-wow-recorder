@@ -1593,6 +1593,8 @@ def test_wildstar_settings(qtbot, cfg, fake_recorder, tmp_path, monkeypatch):
     assert w.wildstar_dir.text() == str(data_dir)
     w.wildstar_button.click()
     assert wildstar.addon_status(data_dir) == addon.INSTALLED and "Installed" in w.wildstar_hint.text()
+    assert w.wildstar_fights.currentData() == "all"
+    w.wildstar_fights.setCurrentIndex(1)
     w.wildstar_cover.click()
     w.wildstar_after_clips.click()
     w.save()
@@ -1606,6 +1608,7 @@ def test_wildstar_settings(qtbot, cfg, fake_recorder, tmp_path, monkeypatch):
     w.save()
     again = config.load()
     assert again.pad_after == saved.pad_after + 5
+    assert again.wildstar_fights == "best"
     assert (again.wildstar, again.wildstar_dir, again.wildstar_cover, again.wildstar_after_clips) \
         == (True, data_dir, False, True)
 

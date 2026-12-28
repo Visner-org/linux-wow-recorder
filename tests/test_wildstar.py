@@ -102,6 +102,25 @@ def test_a_clip_runs_to_the_end_of_its_fight():
     assert (run.name, run.start, run.end) == ("Killed Yeti + Death", 1000000100, 1000000170)
 
 
+def test_only_the_fights_that_stand_out():
+    foe = "foe;{} id 1 type NonPlayer rank {} level 5 health 600"
+    found = notes(
+        "1000000100;" + foe.format("Boar", 3), "1000000100;start;fight 1",          # ordinary
+        "1000000105;kill;Boar by Me", "1000000105;end;fight 1",
+        "1000000112;" + foe.format("Queen", 4), "1000000112;start;fight 2",         # a boss
+        "1000000113;" + foe.format("Queen", "?"),
+        "1000000120;kill;Queen by Me", "1000000120;end;fight 2",
+        "1000000200;start;fight 3", "1000000205;kill;Boar by Me",                   # two at once
+        "1000000206;kill;Boar by Me", "1000000207;end;fight 3",
+        "1000000300;start;fight 4", "1000000305;death;Me (me)", "1000000306;end;fight 4",
+        "1000000400;" + foe.format("Queen", 4), "1000000400;start;fight 5",         # it got away
+        "1000000410;end;fight 5")
+    assert len(wildstar.find_runs(found, 0, 2e9)) == 4
+    runs = wildstar.find_runs(found, 0, 2e9, "best")
+    assert [r.start for r in runs] == [1000000112, 1000000200, 1000000300]
+    assert [r.name for r in runs][0] == "Killed Queen" and runs[2].deaths
+
+
 def test_what_the_newest_addon_writes(tmp_path):
     save(tmp_path, ["1000000000;who;Me | Aurin | Stalker | Realm | level 3",
                     "1000000001;zone;12 Northern  &#10; Wilds",
