@@ -16,19 +16,19 @@
 | `setup` | asks for the folders and options and writes the config; offers a test recording, then to start the recorder **at every login** (the service) |
 | `run` | watches for WoW and records, in the foreground (what the service runs) |
 | `status` | the config, the service and what it's doing, and any problem with the setup; exit code 1 if there is one |
-| `process` | cuts the recordings waiting in `sessions/` now; refuses while WoW is running |
+| `process` | cuts the recordings waiting in `sessions/` now; refuses while WoW (or WildStar, if it's on) is running |
 | `add-casts` | adds what older versions didn't read to the clips and full recordings they cut, from the combat logs still there: the group's spell casts (before 1.2.0), the enemies' casts (before 1.3.4), dispels and what killed each player (before 1.3.5); refuses while clips are being cut |
 | `keep <clip>...` | keeps clips forever, whatever `clip_retention_days` says; `--undo` lets them expire again. A clip is a path, or a file name in `clips/` |
 | `test-recorder` | records 5 seconds to `<output>/test-recording.mkv`; refuses while the service is recording |
-| `pause`, `resume` | stops recording for the rest of this WoW session (what was recorded so far is kept), or records again; the next session always records |
-| `cut-now` | while WoW runs: cuts the clips recorded so far and records on in a new file (a second or so isn't recorded); inside a key, a dungeon run or a raid boss pull, once it ends |
+| `pause`, `resume` | stops recording for the rest of this session (what was recorded so far is kept), or records again; the next session always records |
+| `cut-now` | while WoW runs: cuts the clips recorded so far and records on in a new file (a second or so isn't recorded); inside a key, a dungeon run or a raid boss pull, once it ends. Not for WildStar, whose clips are cut when it closes |
 | `test-webhooks` | sends a test message to every webhook and names any that failed (`test-discord` is the old name) |
-| `install-addon` | optional: copies the app's WoW addon, which turns combat logging on in dungeons and raids, into the AddOns folder next to the combat log folder ([user guide](user-guide.md#the-wow-addon)); `status` says whether it's installed |
+| `install-addon` | optional: copies the app's WoW addon, which turns combat logging on in dungeons and raids, into the AddOns folder next to the combat log folder ([user guide](user-guide.md#the-wow-addon)); `status` says whether it's installed. `--wildstar` copies [WildStar's add-on](user-guide.md#wildstar) instead, into the data folder in `[wildstar]` or the one it finds |
 | `install-service` | installs and starts the systemd user service, which then **starts at every login** until `uninstall-service` (the desktop app's Settings > Advanced does the same with its "Record from every login" tick) |
 | `uninstall-service` | stops and removes the service; the config and recordings stay |
 | `uninstall` | a clean uninstall (Settings > Advanced > Uninstall... runs it): stops and removes the service, the autostart and menu entries the app wrote, the config, logs and runtime files, and for a uv or pipx install the program too; an RPM or Arch package is removed with the `dnf`/`pacman` command it prints. Recordings and clips stay unless asked: `--delete-recordings` removes `sessions/`, `processed/` and `clips/` (nothing else in the output folder, nor other folders' clips). `--yes` asks nothing; `--keep-program` leaves the program installed |
 | `logs [-n LINES]` | where the logs are, and the service log's last lines (40) |
-| `report [FOLDER]` | writes `linux-wow-recorder-report-<date>.txt` to FOLDER (default: the Desktop) for sharing by hand; nothing is sent ([Logs](#logs)) |
+| `report [FOLDER]` | writes `linux-wow-recorder-report-<date>.txt` to FOLDER (default: the Desktop) for sharing by hand; nothing is sent ([Logs](#logs)). `--wildstar` adds the add-on's notes of the last WildStar session, without anyone's names |
 
 `linux-wow-recorder-gui` (desktop app):
 
@@ -144,11 +144,29 @@ With both views off, the Keystones button is hidden too.
 |---|---|---|
 | `check` | `false` | the tray app asks GitHub once a day for the newest release's version (`api.github.com/repos/Visner-org/linux-wow-recorder/releases/latest`; the request carries nothing about you) and, if it's newer, says so in a popup once and in the menu, with a link. It never downloads or installs anything. Setup asks; configs from before 0.6.0 stay `false` until you tick it in Settings > About. |
 
+### `[wow]`
+
+| Key | Default | |
+|---|---|---|
+| `enabled` | `true` | record WoW. `false` (only WildStar) needs no `combat_log_dir`, never looks for WoW, and hides what's about WoW in the app |
+
+### `[wildstar]`
+
+[WildStar](user-guide.md#wildstar); Settings > Game and capture, and with both games Settings > WildStar.
+With WoW off, `cover_chat` and `after_clips` count as on.
+
+| Key | Default | |
+|---|---|---|
+| `enabled` | `false` | record WildStar |
+| `data_dir` | `""` | its data folder, in its Wine prefix: `.../AppData/Roaming/NCSOFT/WildStar`. The add-on goes in its `Addons/`, and what that noted is read from its `AddonSaveData/` |
+| `cover_chat` | `true` | the chat cover (`[recorder]` `cover`, with the same boxes) goes for WildStar too |
+| `after_clips` | `false` | the `after_clips` command gets WildStar's clips too |
+
 ### `[daemon]`
 
 | Key | Default | |
 |---|---|---|
-| `poll_interval` | `5` | seconds between checks for WoW |
+| `poll_interval` | `5` | seconds between checks for the game |
 
 ### `[logging]`
 
@@ -166,10 +184,12 @@ With both views off, the Keystones button is hidden too.
 | `~/.config/autostart/linux-wow-recorder-gui.desktop` | starts the tray icon at login |
 | `~/.local/share/applications/linux-wow-recorder-gui.desktop` | the app menu entry |
 | `~/.local/state/linux-wow-recorder/recorder.json` | the recorder's process, so a restarted service can stop one left running |
+| `~/.local/state/linux-wow-recorder/wildstar-addon.json` | where WildStar's add-on was installed, for uninstalling |
 | `~/.local/state/linux-wow-recorder/logs/` | the logs ([below](#logs)) |
 | `$XDG_RUNTIME_DIR/linux-wow-recorder/status.json` | what the service is doing ([below](#service-status-statusjson)) |
 | `$XDG_RUNTIME_DIR/linux-wow-recorder/control.json` | a pause (`pause` or the tray), a cut (`cut-now` or the tray), a switch to the monitor or another pick (tray or clips window), for one session |
 | `<WoW>/_retail_/Interface/AddOns/LinuxWoWRecorder/` | the WoW addon (`install-addon` or Settings); updated by the service when the app has a newer one, removed by uninstall |
+| `<WildStar data folder>/Addons/FightNotes/` | WildStar's add-on (`install-addon --wildstar` or Settings); updated and removed the same way |
 | `<output>/sessions/` | the recording being made, and recordings not cut yet (`2026-10-08_19-03-12.mkv`) |
 | `<output>/processed/` | full recordings already cut, each with its details (`.json`) and, once the clip browser has shown it, a picture (`.jpg`) |
 | `<output>/clips/` | the clips (`.mp4`), their details (`.json`) and pictures (`.jpg`) |
@@ -194,8 +214,8 @@ log lines, error output or file paths.
 
 `recorder.log`, `app.log` and `cli.log` start a new file at 1 MB and keep 4 old ones (`.log.1` ...), and any
 log untouched for 30 days is deleted. Lines are cleaned before they're written: webhook links
-become `webhook 2 (...a1b2)`, the home folder `~`, and the computer's name, the user name and IP
-addresses are replaced. gpu-screen-recorder's own output is saved as it is.
+become `webhook 2 (...a1b2)`, the home folder `~`, and the computer's name, the user name, IP
+addresses and the names of players you dueled are replaced. gpu-screen-recorder's own output is saved as it is.
 
 **Report file:** `linux-wow-recorder report`, or Settings > Make a report file, writes a plain
 text file with the app, system, gpu-screen-recorder and ffmpeg versions, the GPU, the config
@@ -255,6 +275,7 @@ over two recordings gets one clip from each, each with its own part).
 | `result` | `"completed"`, `"abandoned"`, or the difficulty in lower case; a raid pull's `"kill"` or `"wipe"` |
 | `kind`, `raid`, `difficulty`, `pull` | a raid pull's only: `"raid"`, the raid's name, its difficulty (`"LFR"`, `"Normal"`, `"Heroic"`, `"Mythic"`, ...), and the pull's number on that boss and difficulty in the recording, from 1 |
 | `kind`, `zone`, `moments` | a moment clip's only: `"moment"`, the zone it happened in, and each moment as `{"kind", "what", "at"}`: `"death"`, `"level"`, `"elite"`, `"duel"`, `"achievement"`, `"quest"`, `"mount"`, `"loot"` or `"mark"` (saved with the addon's key); what happened (`"Death"`, `"Level 12"`, `"Elite: Bristleback Chief"`); and when. `dungeon` is what happened (`"Death + Level 12"`), `label` the zone, `result` `"moment"`, and `run_length` the clip's length |
+| `game` | `"WildStar"` for a WildStar clip; not there for WoW's. A fight's is a moment clip (`kind`), with two kinds of moment of its own: `"kill"` and `"fight"` (nothing died). A whole dungeon's `kind` is `"dungeon"`: `label` is `"Dungeon"`, `"Adventure"`, `"Expedition"`, `"Raid"`, `"Battleground"` or `"Best guess"`, `encounters` the toughest foes, and `deaths` only yours, as `"You"` |
 | `marks` | what the WoW addon noted during the clip, shaped like `moments`; added once WoW is closed, and only there when there is any |
 | `highlight`, `chat_hidden` | a copy's only: a highlight has `{"of", "start", "end", "length"}` (the clip it was cut from, where, and how long; `"session": true` if from a full recording); `chat_hidden` is `true` for a copy with the chat blacked out |
 | `run_start`, `run_end` | when the run started and ended |
@@ -286,7 +307,8 @@ browser's **Full sessions**. Times in it are **seconds from the recording's star
 `recording_start` (a Unix time); `runs` holds each dungeon run and raid pull in the recording, shaped like a
 clip's details above, including runs too short to get a clip. `"moments": "pending"` is there
 until its moment clips are cut (once WoW is closed). `keep` works as it does for clips:
-a kept recording is never deleted, whatever `session_retention_days` says. Recordings cut by
+a kept recording is never deleted, whatever `session_retention_days` says. Those days count from
+`processed_at` (a Unix time), when it was cut. Recordings cut by
 0.5.0 or earlier have no `.json`; the clip browser finds their runs from the clips cut from them
 (while those clips exist).
 
@@ -296,7 +318,8 @@ a kept recording is never deleted, whatever `session_retention_days` says. Recor
   "recording_start": 1791692400.0,
   "length": 8040.3,
   "runs": [{"dungeon": "Ara-Kara, City of Echoes", "label": "+11 Completed", "run_offset": 2280.0, "...": "..."}],
-  "keep": false
+  "keep": false,
+  "processed_at": 1791700500.0
 }
 ```
 
@@ -310,6 +333,8 @@ is missing, its `pid` isn't running, or `state` is `"stopped"`, the service isn'
 {
   "pid": 12345,
   "state": "recording",
+  "wow": true,
+  "wildstar": false,
   "flavor": "Retail",
   "session_start": 1791694600.0,
   "wow_pid": 4321,
@@ -327,15 +352,15 @@ is missing, its `pid` isn't running, or `state` is `"stopped"`, the service isn'
 
 | `state` | |
 |---|---|
-| `waiting` | watching for WoW |
+| `waiting` | watching for the game |
 | `recording` | WoW is running and being recorded |
 | `not_recording` | WoW is running but isn't being recorded: the screen-share dialog is waiting for a pick (`picking`), the recorder failed, or the disk is nearly full (`problem` says which) |
 | `paused` | WoW is running; recording was paused for this session (`pause`, or the tray) |
 | `processing` | cutting clips after a session (while WoW isn't running) |
 | `stopped` | the service has exited |
 
-`problem` is a sentence while something is wrong, `null` otherwise. `wow_pid` is WoW's process
-while it runs. `capture` is what this
+`problem` is a sentence while something is wrong, `null` otherwise. `wow` and `wildstar` are which
+games it records; while WildStar is the game running, `flavor` is `"WildStar"` and `wow_pid` its process. `capture` is what this
 session records (`-w`), and `monitor_switch` is true once it was switched to the monitor. `cut_waiting` is
 true while a cut asked for (`cut-now`) waits for a key, dungeon run or boss pull to end. `last_session` is the last
 time recordings were cut: when, the new clips, and any problems (as Discord message text).

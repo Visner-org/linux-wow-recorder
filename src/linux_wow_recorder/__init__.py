@@ -1,6 +1,7 @@
-"""Records World of Warcraft sessions on Linux and cuts one clip per dungeon run."""
+"""Records World of Warcraft sessions on Linux and cuts one clip per dungeon run. WildStar too, if
+it's turned on: a clip per fight."""
 
-__version__ = "1.3.22"
+__version__ = "2.0.1"
 
 APP_NAME = "linux-wow-recorder"
 APP_TITLE = "Linux WoW Recorder"

@@ -92,6 +92,10 @@ def test_wow_window_by_process_or_name(monkeypatch):
     assert wow_window(123) is False   # not a prefix match
     _fake_xprop(monkeypatch, {"0x1": (7, "World of Warcraft")})
     assert wow_window(1234) is True   # a Flatpak's Wine: its own process IDs
+    _fake_xprop(monkeypatch, {"0x1": (7, "WildStar 16042")})   # its title has its build number
+    assert wow_window(1234, "WildStar") is True
+    _fake_xprop(monkeypatch, {"0x1": (7, "WildStar 16042 - Firefox")})
+    assert wow_window(1234, "WildStar") is False
 
 
 def test_wow_window_cant_tell_without_x(monkeypatch):
@@ -138,10 +142,10 @@ def test_kwin_window_cant_tell_without_kwin(monkeypatch):
 def test_wow_window_on_waylands_wine_comes_from_kwin(monkeypatch):
     _fake_xprop(monkeypatch, {})   # no X11 windows at all
     assert wow_window(1234) is False
-    monkeypatch.setattr(detect, "_kwin_window", lambda pid: True)
+    monkeypatch.setattr(detect, "_kwin_window", lambda *_: True)
     assert wow_window(1234) is True
     monkeypatch.setattr(detect, "x_display", lambda: {})
-    monkeypatch.setattr(detect, "_kwin_window", lambda pid: None)
+    monkeypatch.setattr(detect, "_kwin_window", lambda *_: None)
     assert wow_window(1234) is None
 
 

@@ -7,8 +7,8 @@ boss pull, using WoW's combat log. Each clip comes with its boss pulls, deaths a
 
 ![The clip browser: Mythic+ clips with their results, and a run's timeline of boss pulls, deaths and lusts](docs/screenshot.png)
 
-**New in 1.3.22:** cover your chat while recording, a key that saves a moment, two clips side by
-side, highlights that fit an upload limit, and color themes. Older changes: [Releases](../../releases).
+**New in 2.0:** it can record [WildStar](#wildstar) too, or only WildStar, and there's a new theme, Cosmic Toon.
+Older changes: [Releases](../../releases).
 
 **Docs:** [user guide](docs/user-guide.md) · [reference](docs/reference.md) ·
 [development](docs/development.md)
@@ -27,6 +27,19 @@ side, highlights that fit an upload limit, and color themes. Older changes: [Rel
   blacked out), two clips side by side, and a YouTube description with chapters.
 - **Discord or Fluxer messages** (optional) when clips are ready or something goes wrong.
 - Retail, Classic, PTR and beta. Runs as you, never as root.
+- **WildStar too**, or only WildStar: setup asks which you play ([below](#wildstar)).
+
+## WildStar
+
+Setup asks which game you play: World of Warcraft, WildStar or both. For WildStar it finds the
+game's folder and installs a small add-on. You get a clip of each fight, with your deaths marked,
+and one of each whole dungeon, when WildStar closes: that's when the game saves what the add-on noted.
+
+Already set up? It's the first thing in **Settings**. More in the
+[user guide](docs/user-guide.md#wildstar).
+
+It's new: tried on one PC, with ordinary fights. Nobody has recorded a dungeon with it yet. If one is
+missing or wrong, click **Dungeon missing or wrong? Tell us**.
 
 ## Privacy
 
@@ -59,7 +72,7 @@ recorded on a real PC yet. If you try one, please say how it went in an issue.
 **Nobara, Fedora 44:** download the `.rpm` from [Releases](../../releases), then
 
 ```bash
-sudo dnf install ./linux-wow-recorder-1.3.10-1.fc44.noarch.rpm
+sudo dnf install ./linux-wow-recorder-2.0.1-1.fc44.noarch.rpm
 ```
 
 On plain Fedora, also install the gpu-screen-recorder Flatpak (below).
@@ -67,7 +80,7 @@ On plain Fedora, also install the gpu-screen-recorder Flatpak (below).
 **Ubuntu 25.10+, Debian 13:** download the `.deb` from [Releases](../../releases), then
 
 ```bash
-sudo apt install ./linux-wow-recorder_1.3.10-1_all.deb
+sudo apt install ./linux-wow-recorder_2.0.1-1_all.deb
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 flatpak install --user flathub com.dec05eba.gpu_screen_recorder
 ```
@@ -122,6 +135,9 @@ what you're happy with.
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
+
+Not affiliated with Blizzard Entertainment or NCSOFT. World of Warcraft and WildStar are
+trademarks of their owners.
 
 Enemy forces counts are from [Mythic Dungeon Tools](https://github.com/Nnoggie/MythicDungeonTools)
 by Nnoggie and its contributors. Thanks!

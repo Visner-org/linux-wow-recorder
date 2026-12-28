@@ -183,3 +183,17 @@ def test_values_of_the_wrong_kind_are_a_config_error_or_their_default(tmp_path):
     path.write_bytes(b"[recorder]\nfps = 60 # \xff\xfe\n")   # not text
     with pytest.raises(config.ConfigError):
         config.load_raw(path)
+
+
+def test_wildstar_is_off_until_asked_for_and_survives_saving(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(f'[paths]\ncombat_log_dir = "{tmp_path}"\noutput_dir = "{tmp_path}"\n')
+    cfg = config.load(path)
+    assert not cfg.wildstar and cfg.wildstar_dir is None and not cfg.wildstar_after_clips
+    data = config.load_raw(path)
+    data["wildstar"] = {"enabled": True, "data_dir": "~/x", "cover_chat": False, "after_clips": True}
+    config.save(data, path)
+    cfg = config.load(path)
+    assert cfg.wildstar and cfg.wildstar_dir == Path("~/x").expanduser()
+    assert not cfg.wildstar_cover and cfg.wildstar_after_clips
+    assert config.load_raw(path)["wildstar"] == data["wildstar"]

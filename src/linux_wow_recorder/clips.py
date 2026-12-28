@@ -14,7 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import addon, handoff
+from . import addon, handoff, wildstar
 from .combatlog import (RAIDS_ALL, RARE_KINDS, Cast, Dispel, EnemyCast, Hit, Run, add_death_hits,
                         combat_logs_between, count_special_mobs, drop_despawns, elite_kills,
                         find_moments, find_runs, hits_before, log_dirs, log_notes, read_casts,
@@ -40,6 +40,7 @@ class SessionResult:
     clips: list[tuple[Run, Path]] = field(default_factory=list)
     problem: str | None = None   # a NOTIFY_EVENTS key: "no_combat_log" or "clip_failed"
     detail: str = ""
+    game: str = "WoW"
 
 
 def new_recording_path(cfg: Config) -> Path:
@@ -175,14 +176,16 @@ def clip_name(run: Run, rec_start: float, rec_end: float) -> str:
     if run.is_moment:   # seconds too: two can be a minute apart
         stamp = datetime.datetime.fromtimestamp(run.start).strftime("%Y-%m-%d %H-%M-%S")
         zone = _name_part(run.label, ZONE_BYTES)
-        return f"{stamp} {name}{f' - {zone}' if zone else ''}.mp4"
-    clip = f"{stamp} {name} {run.label} ({run.length})"
-    if run.is_raid:   # the same boss is pulled again and again
+        clip = f"{stamp} {name}{f' - {zone}' if zone else ''}"
+    elif run.is_raid:   # the same boss is pulled again and again
         clip = f"{stamp} {name} {run.label} pull {run.pull} ({run.length})"
+    else:
+        clip = f"{stamp} {name} {run.label} ({run.length})"
     # A run split over two recordings (the recorder restarted mid-run) gives one clip from
     # each; the recording's start time keeps their names apart. Names are otherwise the same
-    # every time, so a retry overwrites a clip instead of making a copy.
-    if run.start < rec_start or run.end > rec_end:
+    # every time, so a retry overwrites a clip instead of making a copy. A moment's first part has
+    # the plain name.
+    if run.start < rec_start or (run.end > rec_end and not run.is_moment):
         part = datetime.datetime.fromtimestamp(rec_start).strftime("%H-%M-%S")
         clip += f" (part from {part})"
     return clip + ".mp4"
@@ -195,8 +198,9 @@ def clip_window(cfg: Config, rec_start: float, rec_end: float, run: Run) -> tupl
     if run.is_moment:
         if run.end < rec_start or run.start > rec_end:
             return None
-        offset = max(0.0, run.start - rec_start - cfg.moment_seconds)
-        stop = min(rec_end - rec_start, run.end - rec_start + cfg.moment_seconds)
+        pad = cfg.moment_seconds if run.pad is None else run.pad
+        offset = max(0.0, run.start - rec_start - pad)
+        stop = min(rec_end - rec_start, run.end - rec_start + pad)
         return (offset, stop) if stop - offset >= 5 else None
     offset = max(0.0, run.start - rec_start - cfg.pad_before)
     stop = min(rec_end - rec_start, run.end - rec_start + cfg.pad_after)
@@ -392,6 +396,7 @@ def sidecar_for(run: Run, clip_start: float, length: float, recording: Path,
             "moments": [{"kind": m.kind, "what": m.what, "at": at(m.time)}
                         for m in run.moments if at(m.time) is not None]}
            if run.is_moment else {}),
+        **({"kind": run.kind} if run.kind else {}),
         **({"log_late": run.log_late} if run.log_late else {}),
         **(cast_details(casts, clip_start, length) if casts is not None else {}),
     }
@@ -458,12 +463,13 @@ def cut_clip(cfg: Config, src: Path, rec_start: float, rec_end: float, run: Run,
 
 
 def _move_done(cfg: Config, src: Path, details: dict | None = None):
-    """Moves a cut recording to processed/, with its details file when there are details."""
+    """Moves a cut recording to processed/, with its details file when there are details. They
+    say when: cleanup() counts from then."""
     cfg.processed_dir.mkdir(parents=True, exist_ok=True)
     done = cfg.processed_dir / src.name
+    if details is not None:   # first: if it can't be written, the recording stays in sessions/
+        write_sidecar(done, {**details, "processed_at": round(time.time(), 1)})
     src.replace(done)
-    if details is not None:
-        write_sidecar(done, details)
     sidecar_path(src).unlink(missing_ok=True)   # _note_cut's
 
 
@@ -504,6 +510,12 @@ def _note_cut(src: Path, result: SessionResult):
         write_sidecar(src, details)
 
 
+def _kept_for(cfg: Config) -> str:
+    keep = (f"for {cfg.session_retention_days} days" if cfg.session_retention_days
+            else "until you delete it")
+    return f"The full recording is kept in processed/ {keep}."
+
+
 def process_recording(cfg: Config, src: Path, stop: threading.Event | None = None,
                       on_cut: Callable[[list[Path]], None] = lambda clips: None
                       ) -> SessionResult:
@@ -521,17 +533,16 @@ def process_recording(cfg: Config, src: Path, stop: threading.Event | None = Non
         return SessionResult(src, problem="clip_failed",
                              detail=f"Couldn't read the length of `{src.name}`.")
     rec_start, rec_end = span
+    if is_wildstar(src):
+        return _process_wildstar(cfg, src, rec_start, rec_end, stop, on_cut)
 
     logs = combat_logs_between(cfg.combat_log_dir, rec_start, rec_end)
     if not logs:
         # Nothing to cut by; processed anyway, so it isn't retried after every session. Its
         # level-ups and the addon's notes can still be cut (cut_moments).
         _move_done(cfg, src, session_details(rec_start, rec_end, [], src, moments=True))
-        keep = (f"for {cfg.session_retention_days} days" if cfg.session_retention_days
-                else "until you delete it")
         return SessionResult(src, problem="no_combat_log", detail=(
-            f"No combat log covers `{src.name}`. Is combat logging on? "
-            f"The full recording is kept in processed/ {keep}."))
+            f"No combat log covers `{src.name}`. Is combat logging on? {_kept_for(cfg)}"))
 
     runs = [r for r in find_runs(read_log_events(logs), cfg.min_run_minutes, cfg.raids)
             if r.end > rec_start and r.start < rec_end]
@@ -586,6 +597,107 @@ def process_recording(cfg: Config, src: Path, stop: threading.Event | None = Non
 
     # Moments always wait: one saved with the addon's key is cut whatever the settings say.
     _move_done(cfg, src, session_details(rec_start, rec_end, runs, src, casts, moments=True))
+    return result
+
+
+def mark_wildstar(recording: Path):
+    """Notes in a new recording's details that it's of WildStar, for when it's cut."""
+    write_sidecar(recording, {**read_sidecar(recording), "game": wildstar.NAME})
+
+
+def is_wildstar(recording: Path) -> bool:
+    return read_sidecar(recording).get("game") == wildstar.NAME
+
+
+def game_off(cfg: Config, recording: Path) -> bool:
+    """Whether a recording's game is turned off: it waits in sessions/, uncut, until it's on."""
+    return not (cfg.wildstar if is_wildstar(recording) else cfg.wow)
+
+
+def off_waiting(cfg: Config) -> dict[str, int]:
+    """How many recordings wait in sessions/ because their game is turned off, by game."""
+    games = [wildstar.NAME if is_wildstar(f) else "WoW" for f in pending_recordings(cfg)
+             if game_off(cfg, f)]
+    return {game: games.count(game) for game in dict.fromkeys(games)}
+
+
+# A WildStar dungeon's clip that fails this often is left out: its fights have clips of their own.
+DUNGEON_TRIES = 3
+
+
+def _process_wildstar(cfg: Config, src: Path, rec_start: float, rec_end: float,
+                      stop: threading.Event | None,
+                      on_cut: Callable[[list[Path]], None]) -> SessionResult:
+    """process_recording for a WildStar recording: a clip per fight in the add-on's notes, and one
+    per dungeon. Every fight gets its own whether or not it's in a dungeon, as which stretch was
+    one is a guess. With both games, the after_clips command (on_cut) gets these clips only if
+    that's turned on."""
+    result = SessionResult(src, game=wildstar.NAME)
+    if not wildstar.is_data_dir(cfg.wildstar_dir):   # kept, for when it's set or mounted again
+        result.problem = "clip_failed"
+        result.detail = (f"`{src.name}` can't be cut: WildStar's folder in Settings isn't there. "
+                         "The recording is kept.")
+        return result
+    notes, all_read = wildstar.read_notes(cfg.wildstar_dir)
+    covered = any(rec_start <= t <= rec_end for t, _, _ in notes)
+    if not covered and not all_read:   # half-written, or its drive has trouble
+        result.problem = "clip_failed"
+        result.detail = (f"`{src.name}` can't be cut yet: WildStar's Fight Notes couldn't be read. "
+                         "Trying again later.")
+        return result
+    if not covered:
+        # As without a combat log: nothing to cut by, now or later.
+        _move_done(cfg, src, {**session_details(rec_start, rec_end, [], src), "game": wildstar.NAME})
+        result.problem = "no_combat_log"
+        result.detail = (f"No Fight Notes cover `{src.name}`. Is the add-on on in WildStar? "
+                         f"{_kept_for(cfg)}")
+        return result
+    fights = [r for r in wildstar.find_runs(notes, rec_start, rec_end)
+              if clip_window(cfg, rec_start, rec_end, r)]
+    try:
+        dungeons = [r for r in wildstar.find_dungeons(notes, rec_start, rec_end)
+                    if clip_window(cfg, rec_start, rec_end, r)]
+    except Exception:   # the fights are cut whatever is odd about the dungeons
+        log.exception("Couldn't look for WildStar dungeons")
+        dungeons = []
+    runs = fights + dungeons
+    log.info(f"{src.name}: {len(fights)} WildStar fight clip(s) and {len(dungeons)} dungeon(s).")
+    before = read_sidecar(src)
+    earlier, tries = before.get("cut", []), before.get("dungeon_tries", 0)
+    failed = stopped = dungeon_failed = False
+    for run in runs:
+        if stop is not None and stop.is_set():
+            stopped = True
+            break
+        if clip_name(run, rec_start, rec_end) in earlier or run.kind and tries >= DUNGEON_TRIES:
+            continue
+        clip = _try_cut(cfg, src, rec_start, rec_end, run, None, {"game": wildstar.NAME})
+        if clip:
+            result.clips.append((run, clip))
+        elif run.kind:
+            dungeon_failed = True
+        else:
+            failed = True
+    if dungeon_failed and not (stop is not None and stop.is_set()):
+        tries += 1
+        if tries >= DUNGEON_TRIES:
+            log.warning(f"{src.name}: a dungeon's clip couldn't be cut in {tries} tries; going on "
+                        "without it.")
+    failed = failed or dungeon_failed and tries < DUNGEON_TRIES
+    if result.clips and (cfg.wildstar_after_clips or not cfg.wow):
+        on_cut([clip for _, clip in result.clips])
+    if failed or stopped:
+        _note_cut(src, result)
+        if tries:
+            write_sidecar(src, {**read_sidecar(src), "dungeon_tries": tries})
+        if failed:
+            result.problem = "clip_failed"
+            result.detail = f"A clip from `{src.name}` couldn't be cut; trying again later."
+        return result
+    marks = [{"kind": m.kind, "what": m.what, "at": round(m.time - rec_start, 1)}
+             for run in fights for m in run.moments if rec_start <= m.time <= rec_end]
+    _move_done(cfg, src, {**session_details(rec_start, rec_end, dungeons, src),
+                          "game": wildstar.NAME, "marks": marks})
     return result
 
 
@@ -739,11 +851,13 @@ def _process_all(cfg: Config, stop: threading.Event | None,
                  in_use: Callable[[], Path | None],
                  on_cut: Callable[[list[Path]], None]) -> list[SessionResult]:
     results = []
+    # WildStar saves the add-on's notes when it closes: its recordings wait for that.
+    playing = cfg.wildstar and wildstar.find_game() is not None
     for src in pending_recordings(cfg):
         if stop is not None and stop.is_set():
             log.info("Stopping; the other recordings are cut next time.")
             break
-        if src == in_use():
+        if src == in_use() or game_off(cfg, src) or (playing and is_wildstar(src)):
             continue
         try:
             results.append(process_recording(cfg, src, stop, on_cut))
@@ -751,7 +865,8 @@ def _process_all(cfg: Config, stop: threading.Event | None,
             log.exception(f"Processing {src.name} failed")
             results.append(SessionResult(src, problem="clip_failed",
                                          detail=f"Processing `{src.name}` failed; see the log."))
-    if in_use() is None and not (stop is not None and stop.is_set()) and find_wow() is None:
+    if cfg.wow and in_use() is None and not (stop is not None and stop.is_set()) \
+            and find_wow() is None:
         results += cut_moments(cfg, on_cut)
     return results
 
@@ -795,9 +910,11 @@ def add_casts(cfg: Config) -> tuple[int, int] | None:
                 # "dispels": read by this version (1.3.5, with what killed each player);
                 # "enemies" by 1.3.4; "casters" by 1.2.0 (the first kept only the player's own
                 # casts)
-                if "dispels" in details or start is None or not length:
+                if "dispels" in details or start is None or not length \
+                        or details.get("game") == wildstar.NAME:   # it has no combat log
                     continue
-                logs = tuple(combat_logs_between(cfg.combat_log_dir, start, start + length))
+                logs = tuple(combat_logs_between(cfg.combat_log_dir, start, start + length)
+                             if cfg.combat_log_dir else ())
                 if not logs:
                     if "casters" not in details:
                         missing += 1
@@ -821,16 +938,32 @@ def add_casts(cfg: Config) -> tuple[int, int] | None:
 
 def stale_recordings(cfg: Config) -> list[Path]:
     """Recordings still waiting in sessions/ (their clips couldn't be cut) though they're older
-    than session_retention_days. cleanup() leaves them alone: they'd be lost un-cut."""
+    than session_retention_days. cleanup() leaves them alone: they'd be lost un-cut. Not those of
+    a game that's turned off: they wait on purpose."""
     if cfg.session_retention_days <= 0:
         return []
     cutoff = time.time() - cfg.session_retention_days * 86400
-    return [f for f in pending_recordings(cfg) if f.stat().st_mtime < cutoff]
+    return [f for f in pending_recordings(cfg)
+            if f.stat().st_mtime < cutoff and not game_off(cfg, f)]
+
+
+def _processed_at(recording: Path) -> float:
+    """When a full recording was cut, or 0 if its details don't say (1.x)."""
+    at = read_sidecar(recording).get("processed_at")
+    return at if isinstance(at, (int, float)) else 0.0
+
+
+def _moments_wait(cfg: Config, recording: Path) -> bool:
+    """Whether a cut WoW recording's moments can't be cut now (cut_moments): WoW is turned off, or
+    being played."""
+    return read_sidecar(recording).get("moments") == MOMENTS_PENDING \
+        and (not cfg.wow or find_wow() is not None)
 
 
 def cleanup(cfg: Config) -> int:
     """Deletes cut recordings (processed/) and clips older than their retention, except those
-    marked keep or still waiting for the after_clips command. Recordings not cut yet (sessions/)
+    marked keep or still waiting for the after_clips command or for their moments. A recording's days count from when
+    it was cut: it may have waited long for that. Recordings not cut yet (sessions/)
     are never deleted; see stale_recordings. Returns the count (a video and its details, picture
     and drawings count as one)."""
     deleted = 0
@@ -852,6 +985,9 @@ def cleanup(cfg: Config) -> int:
                     if not f.is_file() or f.stat().st_mtime >= cutoff:
                         continue
                     if f in waiting or read_sidecar(f).get("keep"):
+                        continue
+                    if folder == cfg.processed_dir and (
+                            _processed_at(f) >= cutoff or _moments_wait(cfg, f)):
                         continue
                     log.info(f"Deleting {f.name} (older than {days} days)")
                     f.unlink()

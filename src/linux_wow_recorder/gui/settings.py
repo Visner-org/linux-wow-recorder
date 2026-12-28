@@ -2,7 +2,8 @@
 
 It edits the same dict `setup` does (config.load_raw), saves it with config.save, and restarts
 the service when the config file changed, since the service reads it only when it starts. Pages
-in a sidebar; with no config yet, the same pieces make a three-step first-run setup instead.
+in a sidebar; with no config yet, the same pieces make a four-step first-run setup instead. What's
+only about a game that isn't played is hidden (only_for).
 """
 
 import copy
@@ -20,37 +21,50 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QChe
                                QWidget)
 
 from .. import (APP_TITLE, REPO_URL, __version__, addon, clips, config, cover, hidechat, logs,
-                recorder, service, state, uninstall, updates)
+                recorder, service, state, uninstall, updates, wildstar)
 from ..cli import find_recorder_command
 from ..config import CONFIG_FILE, MAX_WEBHOOKS, NOTIFY_EVENTS, ConfigError
 from ..notify import Notifier
 from . import desktop, model, theme
 from .coverbox import CoverDialog, sample_clip
 from .overlay import MonitorFlash
+from .tellus import TELL_TEXT, tell_us
 
 PORTAL_INFO = """\
-<p><b>The safest choice: pick the WoW window, and only WoW is recorded.</b></p>
+<p><b>The safest choice: pick the game's window, and only the game is recorded.</b></p>
 <p>Notifications, Discord messages, your browser and anything else on screen stay out of the
-video, even when you alt-tab. Alt-tabbing freezes the video on WoW's last frame instead of
+video, even when you alt-tab. Alt-tabbing freezes the video on the game's last frame instead of
 showing your desktop.</p>
-<p><b>Your desktop asks what to record.</b> Once WoW's window shows up, the screen-share
-dialog opens over it: pick the World of Warcraft window. Recording starts once you've picked.
-On KDE Plasma the pick is remembered the next time you start WoW; GNOME asks every
+<p><b>Your desktop asks what to record.</b> Once the game's window shows up, the screen-share
+dialog opens over it: pick that window. Recording starts once you've picked.
+On KDE Plasma the pick is remembered the next time you start the game; GNOME asks every
 time.</p>
 <p>A whole screen picked in that dialog is remembered too, but everything on it is recorded.
 To never see the dialog, pick a monitor (DP-1, HDMI-A-1, ...) in this list.</p>"""
 
-DEFAULT_CAPTURE = [("portal", "A window or screen you pick (e.g. only WoW)"),
+DEFAULT_CAPTURE = [("portal", "A window or screen you pick (e.g. only the game)"),
                    ("screen", model.SCREEN_LABEL)]
-PAGES = ("Folders and capture", "Sound", "Clips and storage", "Notifications", "WoW addon",
-         "Advanced", "Appearance", "About")
+PAGES = ("Game and capture", "Sound", "Clips and storage", "Notifications", "WoW addon",
+         "WildStar", "Advanced", "Appearance", "About")
 # Which page each checked field is on, so the sidebar can mark a page with a problem.
 FIELD_PAGE = {"combat_log_dir": 0, "output_dir": 0, "stop_below_gb": 2, "other_folders": 2,
-              "webhooks": 3, "recorder_command": 5, "after_clips": 5}
+              "webhooks": 3, "wildstar_dir": 0, "recorder_command": 6, "after_clips": 6}
 # Settings only the desktop app reads: changing them doesn't restart the service.
 APP_ONLY = (("clips", "other_folders"), ("updates", "check"),
             *(("clips_window", key) for key in config.CLIPS_WINDOW))
-WIZARD = (("Folders", "Where WoW writes its combat log, and where recordings and clips go."),
+# The pages that are only about one game, and the choices (config.GAMES) that show them.
+PAGE_GAMES = {4: (config.WOW, config.BOTH), 5: (config.BOTH,)}
+# What a game's choice says under its name, where setup asks.
+GAME_TEXTS = {config.WOW: "A clip of each dungeon run and raid boss pull",
+              config.WILDSTAR: "A clip of each fight, death and dungeon",
+              config.BOTH: "Whichever of the two is running"}
+WIZARD_FOLDERS = {
+    config.WOW: "Where WoW writes its combat log, and where recordings and clips go.",
+    config.WILDSTAR: "Where recordings and clips go, and the small add-on WildStar's clips need.",
+    config.BOTH: "Where recordings and clips go, WoW's combat log, and the small add-on WildStar's "
+                 "clips need."}
+WIZARD = (("Which game do you play?", "You can change this later in Settings."),
+          ("Folders", ""),   # WIZARD_FOLDERS
           ("What to record", "The picture and the sound. Everything else can wait for Settings."),
           ("Try it", "A 5-second recording to check the picture and the sound. Then Finish "
                      "starts the recorder; it records while this app is open."))
@@ -179,6 +193,7 @@ class SettingsWindow(theme.Themed, QDialog):
         self.test_process = None
         self.capture_lister: QProcess | None = None
         self.checks: dict[str, QLabel] = {}
+        self.game_parts = []   # (show(on), choices): what only_for shows for some games only
         self.insist = False   # an empty needed field is an error only after Next or Save
         # Checks wait for a pause in typing: the folder ones walk the folder.
         self.check_timer = QTimer(self)
@@ -188,12 +203,13 @@ class SettingsWindow(theme.Themed, QDialog):
 
         # The pieces, built once; pages or wizard steps arrange them.
         self.parts = {
-            "folders": self.folders_part(), "capture": self.capture_part(),
+            "game": self.game_part(), "folders": self.folders_part(), "capture": self.capture_part(),
             "test": self.test_part(), "sound": self.sound_part(), "clips": self.clips_part(),
             "storage": self.storage_part(), "notify": self.notify_part(),
             "recorder": self.recorder_part(), "hook": self.hook_part(),
             "service": self.service_part(), "logging": self.logging_part(),
-            "updates": self.updates_part(),
+            "updates": self.updates_part(), "wildstar": self.wildstar_part(),
+            "wildstar_both": self.wildstar_both_part(),
         }
         self.problems = QLabel()   # what no field shows: missing programs
         self.problems.setWordWrap(True)
@@ -208,6 +224,7 @@ class SettingsWindow(theme.Themed, QDialog):
         else:
             self.build_pages(layout)
         self.watch_changes()
+        self.show_game()
         self.retheme()
         self.fit_to_screen()
 
@@ -216,14 +233,15 @@ class SettingsWindow(theme.Themed, QDialog):
     def build_pages(self, layout: QVBoxLayout):
         p = self.parts
         pages = [
-            [_heading("Folders"), p["folders"], _heading("What to record"), p["capture"],
-             p["test"]],
+            [_heading("Which game do you play?"), p["game"], _heading("Folders"), p["folders"],
+             p["wildstar"], _heading("What to record"), p["capture"], p["test"]],
             [_heading("Sound"), p["sound"]],
             [_heading("Clips"), p["clips"], _heading("Storage"), p["storage"],
              _heading("Clips window"), self.clips_window_part()],
             [_heading("Discord or Fluxer messages"), p["notify"]],
             [_heading("WoW addon (optional)"), self.addon_part(), _heading("Combat logs"),
              self.combat_logs_part()],
+            [_heading("WildStar"), p["wildstar_both"]],
             [_heading("Recorder"), p["recorder"], _heading("After clips"), p["hook"],
              _heading("Background service"), p["service"], _heading("Logs"), p["logging"],
              _heading("Uninstall"), self.uninstall_part()],
@@ -288,6 +306,8 @@ class SettingsWindow(theme.Themed, QDialog):
         texts = [PAGES[index]]
         for kind in (QLabel, QCheckBox, QRadioButton, QPushButton, QGroupBox):
             for w in page.findChildren(kind):
+                if not w.isVisibleTo(page):
+                    continue   # about a game that isn't played
                 texts.append(w.title() if kind is QGroupBox else w.text())
         return " ".join(texts).lower()
 
@@ -295,7 +315,8 @@ class SettingsWindow(theme.Themed, QDialog):
         words = text.lower().split()
         first = None
         for i in range(self.sidebar.count()):
-            found = all(w in self.page_text(i) for w in words)
+            found = self.game in PAGE_GAMES.get(i, (self.game,)) \
+                and all(w in self.page_text(i) for w in words)
             self.sidebar.item(i).setHidden(not found)
             if found and first is None:
                 first = i
@@ -305,7 +326,7 @@ class SettingsWindow(theme.Themed, QDialog):
 
     def build_wizard(self, layout: QVBoxLayout):
         p = self.parts
-        steps = [[p["folders"]], [p["capture"], _heading("Sound"), p["sound"]],
+        steps = [[p["game"]], [p["folders"], p["wildstar"]], [p["capture"], _heading("Sound"), p["sound"]],
                  [p["test"], _heading("New versions"), p["updates"]]]
         self.step_title = _heading("")
         self.step_text = _hint()
@@ -337,15 +358,21 @@ class SettingsWindow(theme.Themed, QDialog):
         layout.addWidget(self.problems)
         layout.addLayout(buttons)
         self.go_to_step(0)
+        self.setFocus()   # not on the first game, which would look picked
 
     def go_to_step(self, i: int):
         i = max(0, min(i, self.stack.count() - 1))
-        if i > self.stack.currentIndex() and not self.step_ok(self.stack.currentIndex()):
-            self.insist = True
-            self.update_checks()
-            return
+        if i > self.stack.currentIndex():
+            if not self.step_ok(self.stack.currentIndex()):
+                self.insist = True
+                self.update_checks()
+                return
+            if self.stack.currentIndex() == 1:
+                self.offer_wildstar_addon()
         self.stack.setCurrentIndex(i)
         title, text = WIZARD[i]
+        if i == 1:
+            text = WIZARD_FOLDERS[self.game]
         self.step_title.setText(f"Step {i + 1} of {len(WIZARD)}: {title}")
         self.step_text.setText(text)
         last = i == self.stack.count() - 1
@@ -357,11 +384,12 @@ class SettingsWindow(theme.Themed, QDialog):
         self.update_buttons()
 
     def step_ok(self, i: int) -> bool:
-        """The folders step needs both folders before going on."""
-        if i != 0:
-            return True
-        checks = model.field_checks(self.collect())
-        return all(checks[k].level != model.ERROR for k in ("combat_log_dir", "output_dir"))
+        """The first step needs a game, and the folders step its folders, before going on."""
+        if i == 0:
+            return bool(self.game)
+        checks = model.field_checks(self.collect()) if i == 1 else {}
+        return all(checks[k].level != model.ERROR for k in ("combat_log_dir", "output_dir")
+                   if k in checks)
 
     def fit_to_screen(self):
         width, height = (760, 600) if self.wizard else (980, 680)
@@ -372,6 +400,12 @@ class SettingsWindow(theme.Themed, QDialog):
 
     def apply_theme(self):
         self.update_checks()   # its lines have the theme's colours in them
+        if hasattr(self, "theme_buttons"):   # it can follow the game too
+            self.theme_buttons[theme.current()].setChecked(True)
+
+    def done(self, result: int):
+        super().done(result)
+        theme.follow(QApplication.instance())   # the saved game's look, also after Cancel
 
     def watch_changes(self):
         """Any edit re-checks the fields and the Save button's words, after a pause."""
@@ -391,6 +425,65 @@ class SettingsWindow(theme.Themed, QDialog):
         label.setWordWrap(False)   # one short line; a wrapped one leaves gaps in a form
         self.checks[field] = label
         return label
+
+    # ── The games ──
+
+    def only_for(self, part, *choices: str):
+        """part (a widget, or show(on) for a form's row) is there only for these config.GAMES."""
+        self.game_parts.append((part.setVisible if isinstance(part, QWidget) else part, choices))
+        return part
+
+    def game_part(self) -> QWidget:
+        """The question everything else depends on. Nothing is picked for a new user."""
+        self.game = "" if self.first_run else config.game_choice(self.data)
+        self.game_buttons = {}
+        group = QButtonGroup(self)
+        box = QVBoxLayout() if self.wizard else QHBoxLayout()
+        for choice, name in config.GAMES.items():
+            b = QPushButton(f"{name}\n{GAME_TEXTS[choice]}" if self.wizard else name)
+            b.setObjectName("game")
+            b.setCheckable(True)
+            b.setAutoDefault(False)
+            b.setChecked(choice == self.game)
+            if self.wizard:
+                font = b.font()
+                font.setPointSizeF(font.pointSizeF() * 1.2)
+                b.setFont(font)
+                b.setMinimumHeight(76)
+            b.clicked.connect(lambda _=False, choice=choice: self.choose_game(choice))
+            group.addButton(b)
+            self.game_buttons[choice] = b
+            box.addWidget(b)
+        if self.wizard:
+            return _section(box)
+        box.addStretch(1)
+        kept = [self.only_for(_hint("Your WoW clips are kept. Choose Both to see them."), config.WILDSTAR)] \
+            if self.data["paths"]["combat_log_dir"] else []   # they've played WoW
+        return _section(box, *kept)
+
+    def choose_game(self, choice: str):
+        """A game was clicked: WildStar's folder is looked for, and the rest fits itself to it."""
+        self.game = choice
+        self.game_buttons[choice].setChecked(True)
+        if choice != config.WOW and not self.wildstar_dir.text().strip():
+            self.find_wildstar(False)
+        self.show_game()
+        theme.follow(QApplication.instance(), choice)
+        self.update_checks()
+
+    def show_game(self):
+        """Shows what's about the games played, and hides the rest."""
+        game = self.game or config.WOW
+        for show, choices in self.game_parts:
+            show(game in choices)
+        for key, box in self.events.items():
+            label = config.event_label(key, game != config.WILDSTAR)
+            box.setVisible(label is not None)
+            box.setText(label or "")
+        if self.wizard:
+            self.next_button.setEnabled(bool(self.game))
+        else:
+            self.filter_pages(self.page_search.text())
 
     # ── The pieces ──
 
@@ -417,7 +510,9 @@ class SettingsWindow(theme.Themed, QDialog):
         row, self.log_dir = self.folder_row(p["combat_log_dir"])
         self.log_dir.setPlaceholderText("…/World of Warcraft/_retail_/Logs")
         self.log_hint = self.check_label("combat_log_dir")
-        form.addRow("Combat log folder", _field(row, self.log_hint))
+        log_field = _field(row, self.log_hint)
+        form.addRow("Combat log folder", log_field)
+        self.only_for(lambda on: form.setRowVisible(log_field, on), config.WOW, config.BOTH)
         row, self.out_dir = self.folder_row(p["output_dir"])
         self.out_dir.setPlaceholderText("A folder with room: a few GB per hour of play")
         self.out_hint = self.check_label("output_dir")
@@ -514,7 +609,7 @@ class SettingsWindow(theme.Themed, QDialog):
             addon.INSTALLED: "Installed. /reload in WoW after installing or removing it.",
             addon.OLD: "An older version is installed.",
             addon.MISSING: "Not installed.",
-            addon.NO_WOW: "Set the combat log folder first (Folders and capture).",
+            addon.NO_WOW: "Set the combat log folder first (Game and capture).",
         }[now])
 
     def install_addon(self):
@@ -532,6 +627,96 @@ class SettingsWindow(theme.Themed, QDialog):
         except OSError as e:
             QMessageBox.warning(self, APP_TITLE, f"Couldn't remove the addon: {e}")
         self.show_addon()
+
+    def wildstar_part(self) -> QWidget:
+        """WildStar's data folder, and the add-on its clips need."""
+        w = self.data["wildstar"]
+        row, self.wildstar_dir = self.folder_row(w["data_dir"])
+        self.wildstar_dir.setPlaceholderText("…/AppData/Roaming/NCSOFT/WildStar")
+        find = QPushButton("Find it")
+        find.setToolTip("Looks where the running WildStar keeps it, then in the usual places")
+        find.clicked.connect(lambda: self.find_wildstar())
+        row.layout().addWidget(find)
+        self.wildstar_button = QPushButton()
+        self.wildstar_button.clicked.connect(self.install_wildstar_addon)
+        self.wildstar_remove = QPushButton("Remove")
+        self.wildstar_remove.clicked.connect(self.remove_wildstar_addon)
+        self.wildstar_hint = _hint()
+        buttons = QHBoxLayout()
+        buttons.addWidget(self.wildstar_button)
+        buttons.addWidget(self.wildstar_remove)
+        buttons.addWidget(self.wildstar_hint, 1)
+        self.wildstar_dir.textChanged.connect(self.show_wildstar_addon)
+        self.show_wildstar_addon()
+        form = _form()
+        form.addRow("WildStar's folder", _field(row, self.check_label("wildstar_dir")))
+        form.addRow("Fight Notes", _field(buttons, _hint(
+            "A small add-on for WildStar. It writes down your fights and deaths, and the clips are "
+            "cut by that when WildStar closes.")))
+        more = QLabel(f'<a href="{REPO_URL}/blob/main/docs/user-guide.md#wildstar">'
+                      "More in the user guide</a>")
+        more.setOpenExternalLinks(True)
+        return self.only_for(_section(form, more), config.WILDSTAR, config.BOTH)
+
+    def wildstar_both_part(self) -> QWidget:
+        """What can differ between the games. For WildStar alone, the settings for both are its."""
+        w = self.data["wildstar"]
+        self.wildstar_cover = QCheckBox("Cover chat in WildStar too")
+        self.wildstar_cover.setChecked(bool(w["cover_chat"]))
+        self.wildstar_after_clips = QCheckBox("Run the After clips command on WildStar's clips too")
+        self.wildstar_after_clips.setChecked(bool(w["after_clips"]))
+        return _section(
+            _hint("Its folder and add-on are under Game and capture."),
+            self.wildstar_cover,
+            _hint("The same boxes as for WoW (Game and capture), so check that they sit over "
+                  "WildStar's chat."),
+            self.wildstar_after_clips)
+
+    def wildstar_folder(self) -> Path | None:
+        text = self.wildstar_dir.text().strip()
+        return Path(text).expanduser() if text else None
+
+    def find_wildstar(self, tell: bool = True):
+        """tell: says so if it isn't found (the line under the folder does otherwise)."""
+        if found := wildstar.find_data_dir():
+            self.wildstar_dir.setText(str(found))
+        elif tell:
+            QMessageBox.information(self, APP_TITLE, "WildStar's folder wasn't found. Start "
+                                    "WildStar and try again, or pick the folder yourself.")
+
+    def show_wildstar_addon(self):
+        """The Fight Notes add-on's state, for the data folder as typed."""
+        now = wildstar.addon_status(self.wildstar_folder())
+        self.wildstar_button.setText("Update add-on" if now == addon.OLD else "Install add-on")
+        self.wildstar_button.setEnabled(now in (addon.MISSING, addon.OLD))
+        self.wildstar_remove.setEnabled(now in (addon.INSTALLED, addon.OLD))
+        self.wildstar_hint.setText({
+            addon.INSTALLED: "Installed. /reloadui in WildStar loads it.",
+            addon.OLD: "An older version is installed.",
+            addon.MISSING: "Not installed: no clips without it.",
+            wildstar.NO_GAME: "Set WildStar's folder first.",
+            wildstar.CLASH: "Another add-on named FightNotes is there; it's left alone.",
+        }[now])
+
+    def offer_wildstar_addon(self):
+        """Going on (or saving) without the add-on would mean no clips: asks once more."""
+        if self.game in (config.WILDSTAR, config.BOTH) \
+                and wildstar.addon_status(self.wildstar_folder()) == addon.MISSING \
+                and QMessageBox.question(self, APP_TITLE, "WildStar gets no clips without the Fight "
+                                         "Notes add-on. Install it now?") == QMessageBox.Yes:
+            self.install_wildstar_addon()
+
+    def install_wildstar_addon(self):
+        if why := wildstar.install_addon(self.wildstar_folder()):
+            QMessageBox.warning(self, APP_TITLE, why)
+        self.show_wildstar_addon()
+
+    def remove_wildstar_addon(self):
+        try:
+            wildstar.remove_addon(self.wildstar_folder())
+        except OSError as e:
+            QMessageBox.warning(self, APP_TITLE, f"Couldn't remove the add-on: {e}")
+        self.show_wildstar_addon()
 
     def capture_part(self) -> QWidget:
         r = self.data["recorder"]
@@ -748,8 +933,8 @@ class SettingsWindow(theme.Themed, QDialog):
         c = self.data["clips"]
         form = _form()
         self.min_run = _spin(c["min_run_minutes"], 0, 120, " min")
-        form.addRow("Skip runs shorter than",
-                    _field(self.min_run, _hint("Completed keys are always clipped, however short.")))
+        run_field = _field(self.min_run, _hint("Completed keys are always clipped, however short."))
+        form.addRow("Skip runs shorter than", run_field)
         self.pad_before = _spin(c["pad_before"], 0, 600, " s")
         form.addRow("Extra video before a run", self.pad_before)
         self.pad_after = _spin(c["pad_after"], 0, 600, " s")
@@ -758,11 +943,13 @@ class SettingsWindow(theme.Themed, QDialog):
         for value, label in config.RAID_CHOICES.items():
             self.raids.addItem(label, value)
         self.raids.setCurrentIndex(max(0, self.raids.findData(c["raids"])))
-        form.addRow("Raid boss clips",
-                    _field(self.raids, _hint("A clip per boss pull. Pulls under 30 s are skipped.")))
+        raid_field = _field(self.raids, _hint("A clip per boss pull. Pulls under 30 s are skipped."))
+        form.addRow("Raid boss clips", raid_field)
         self.cut_after_runs = QCheckBox("Cut a key's clip as soon as it's done")
         self.cut_after_runs.setChecked(bool(c["cut_after_runs"]))
         form.addRow("", self.cut_after_runs)
+        for field in (run_field, raid_field, self.cut_after_runs):
+            self.only_for(lambda on, field=field: form.setRowVisible(field, on), config.WOW, config.BOTH)
 
         keys = _form()
         # Keys start at +2: the box's lowest step (1) is "Any" (saved as 0).
@@ -788,10 +975,14 @@ class SettingsWindow(theme.Themed, QDialog):
         seconds = _form()
         seconds.addRow("Video before and after", self.moment_seconds)
         moments.addLayout(seconds)
-        return _section(form, _heading("Mythic+ keys"), keys, _heading("Moments"),
-                        _hint("Short clips outside dungeons, cut when WoW closes. The addon also has a "
-                              "key to save a moment: WoW's Options > Keybindings > AddOns."), moments,
-                        _heading("Also show clips from"), self.other_folders_part())
+        wow = self.only_for(_section(
+            _heading("Mythic+ keys"), keys, _heading("Moments"),
+            _hint("Short clips outside dungeons, cut when WoW closes. The addon also has a "
+                  "key to save a moment: WoW's Options > Keybindings > AddOns."), moments),
+            config.WOW, config.BOTH)
+        return _section(form, self.only_for(
+            _hint("For dungeons. A fight's clip has 5 seconds either side."), config.WILDSTAR),
+                        wow, _heading("Also show clips from"), self.other_folders_part())
 
     def clips_window_part(self) -> QWidget:
         self.window_parts = {}
@@ -800,6 +991,8 @@ class SettingsWindow(theme.Themed, QDialog):
             box.setChecked(bool(self.data["clips_window"].get(key, True)))
             box.toggled.connect(self.update_checks)
             self.window_parts[key] = box
+            if key in ("raids", "tales", "moments"):
+                self.only_for(box, config.WOW, config.BOTH)
         return _section(*self.window_parts.values())
 
     def theme_part(self) -> QWidget:
@@ -852,8 +1045,8 @@ class SettingsWindow(theme.Themed, QDialog):
         buttons.addStretch(1)
         return _section(
             _hint("For clips you move somewhere else, e.g. with an After clips command. The clip "
-                  "browser lists them too; if a clip's .json stayed in clips/, its deaths, lusts "
-                  "and bosses come with it. Nothing in these folders is ever changed or deleted, "
+                  "browser lists them too; if a clip's .json stayed in clips/, its details "
+                  "come with it. Nothing in these folders is ever changed or deleted, "
                   "except by Move to trash."),
             self.other_folders, self.check_label("other_folders"), buttons)
 
@@ -999,12 +1192,31 @@ class SettingsWindow(theme.Themed, QDialog):
         links.setOpenExternalLinks(True)
         from PySide6 import QtCore
         qt = f"PySide6 {getattr(QtCore, '__version__', '?')} (Qt {QtCore.qVersion()})"
+        about = [self.only_for(_hint(text), choice) for choice, text in (
+            (config.WOW, "Records World of Warcraft on Linux and cuts one clip per dungeon run."),
+            (config.WILDSTAR, "Records WildStar on Linux and cuts a clip of each fight, death and "
+                              "dungeon."),
+            (config.BOTH, "Records World of Warcraft and WildStar on Linux, and cuts the clips."))]
+        tell = QPushButton(TELL_TEXT)
+        tell.clicked.connect(lambda: tell_us(self))
+        row = QHBoxLayout()
+        row.addWidget(tell)
+        row.addStretch(1)
+        tell_row = QWidget()
+        tell_row.setLayout(row)
+        row.setContentsMargins(0, 0, 0, 0)
+        legal = [self.only_for(_hint(text), choice) for choice, text in (
+            (config.WOW, "Not affiliated with Blizzard Entertainment. World of Warcraft is a trademark "
+                         "of its owner."),
+            (config.WILDSTAR, "Not affiliated with NCSOFT. WildStar is a trademark of its owner."),
+            (config.BOTH, "Not affiliated with Blizzard Entertainment or NCSOFT. World of Warcraft and "
+                          "WildStar are trademarks of their owners."))]
         return _section(
-            version,
-            _hint("Records World of Warcraft on Linux and cuts one clip per dungeon run."),
-            links,
+            version, *about, links,
+            self.only_for(tell_row, config.WILDSTAR, config.BOTH),
             _hint(f"Python {sys.version.split()[0]}, {qt}. A report file "
                   "(Advanced > Make a report file) has these and more, for a problem report."),
+            *legal,
             _hint("No telemetry or crash reports. All it sends is your own webhook messages and, "
                   "if you turn it on, a daily check for a new version."))
 
@@ -1229,6 +1441,11 @@ class SettingsWindow(theme.Themed, QDialog):
         d["hooks"]["after_clips"] = self.hook.text().strip()
         d["logging"]["detailed"] = self.detailed.isChecked()
         d["updates"]["check"] = self.check_updates.isChecked()
+        if self.game:
+            config.choose_games(d, self.game)
+        d["wildstar"] = {**d["wildstar"], "data_dir": self.wildstar_dir.text().strip(),
+                         "cover_chat": self.wildstar_cover.isChecked(),
+                         "after_clips": self.wildstar_after_clips.isChecked()}
         if hasattr(self, "window_parts"):   # not in the first-run wizard
             d["clips_window"] = {k: b.isChecked() for k, b in self.window_parts.items()}
         return d
@@ -1301,12 +1518,17 @@ class SettingsWindow(theme.Themed, QDialog):
     def write(self) -> bool:
         data = self.collect()
         out = data["paths"]["output_dir"]
-        if not data["paths"]["combat_log_dir"] or not out:
+        if not config.game_choice(data):
+            QMessageBox.warning(self, APP_TITLE, "Choose which game you play.")
+            return False
+        needs_log = data["wow"]["enabled"]
+        if not out or (needs_log and not data["paths"]["combat_log_dir"]):
             self.insist = True
             self.update_checks()
             if not self.wizard:
                 self.sidebar.setCurrentRow(0)
-            QMessageBox.warning(self, APP_TITLE, "Both folders are needed.")
+            QMessageBox.warning(self, APP_TITLE, "Both folders are needed." if needs_log
+                                else "The output folder is needed.")
             return False
         try:
             config.from_dict(data)
@@ -1322,11 +1544,16 @@ class SettingsWindow(theme.Themed, QDialog):
         data = self.collect()
         restart = self.wizard or self.needs_restart(data)
         status = state.read()
-        if restart and status and status.get("state") == state.RECORDING and QMessageBox.question(
-                self, APP_TITLE, "WoW is being recorded. Saving restarts the service: the "
-                "recording so far is saved and cut after the next session, and a new one "
-                "starts. Save now?") != QMessageBox.Yes:
-            return
+        if restart and status and status.get("state") == state.RECORDING:
+            game = state.game(status)
+            on = data["wildstar" if game == wildstar.NAME else "wow"]["enabled"]
+            then = ("is saved and cut after the next session, and a new one starts." if on else
+                    f"is saved, and waits uncut until {game} is on again.")
+            if QMessageBox.question(self, APP_TITLE, f"{game} is being recorded. Saving restarts the "
+                                    f"service: the recording so far {then} Save now?") != QMessageBox.Yes:
+                return
+        if not self.wizard and self.saved_data and not self.saved_data["wildstar"]["enabled"]:
+            self.offer_wildstar_addon()   # just turned on
         if self.changed(data) and not self.write():
             return
         if data["recorder"]["capture"] == "portal" and (
@@ -1425,8 +1652,9 @@ class UninstallDialog(QDialog):
                        "entries, settings and logs.")
         intro.setWordWrap(True)
         layout.addWidget(intro)
-        if (state.read() or {}).get("state") == state.RECORDING:
-            layout.addWidget(QLabel("WoW is being recorded: the recording so far is saved first."))
+        status = state.read() or {}
+        if status.get("state") == state.RECORDING:
+            layout.addWidget(QLabel(f"{state.game(status)} is being recorded: the recording so far is saved first."))
         self.delete_recordings = QCheckBox(
             f"Also delete my recordings and clips ({uninstall.size_gb(folders):.1f} GB in "
             f"{cfg.output_dir})" if folders else "Also delete my recordings and clips")

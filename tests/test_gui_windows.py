@@ -18,9 +18,9 @@ from PySide6.QtCore import QFile, QPoint, Qt  # noqa: E402
 from PySide6.QtMultimedia import QMediaPlayer  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
-from linux_wow_recorder import addon, config, service  # noqa: E402
+from linux_wow_recorder import addon, config, service, wildstar  # noqa: E402
 from linux_wow_recorder.clips import read_sidecar, write_sidecar  # noqa: E402
-from linux_wow_recorder.gui import browser, model, settings  # noqa: E402
+from linux_wow_recorder.gui import browser, model, settings, tellus, theme  # noqa: E402
 
 RUN_START = 1_800_000_000.0
 
@@ -237,11 +237,17 @@ def test_settings_window_first_run(qtbot, no_config, fake_recorder, tmp_path):
     logs = tmp_path / "Logs"
     logs.mkdir()
     (logs / "WoWCombatLog-100826_190000.txt").write_text("x")
-    assert "Needed" in w.log_hint.text()
-    # A first run is a wizard: Next waits for both folders.
-    assert w.wizard and w.stack.currentIndex() == 0
+    # A first run is a wizard. Which game it's for comes first, and nothing is picked.
+    assert w.wizard and w.stack.currentIndex() == 0 and not w.next_button.isEnabled()
+    assert [b.text().partition("\n")[0] for b in w.game_buttons.values()] == [
+        "World of Warcraft", "WildStar", "Both"]
+    assert not any(b.isChecked() for b in w.game_buttons.values())
+    w.game_buttons[config.WOW].click()
     w.next_button.click()
-    assert w.stack.currentIndex() == 0 and w.insist
+    # Then Next waits for both folders.
+    assert "Needed" in w.log_hint.text() and w.stack.currentIndex() == 1
+    w.next_button.click()
+    assert w.stack.currentIndex() == 1 and w.insist
 
     w.log_dir.setText(str(logs))
     assert "Needed" in w.log_hint.text()   # not updated yet: checks wait for a pause in typing
@@ -250,7 +256,7 @@ def test_settings_window_first_run(qtbot, no_config, fake_recorder, tmp_path):
     w.out_dir.setText(str(tmp_path / "out"))
     qtbot.waitUntil(lambda: "Will be created" in w.out_hint.text(), timeout=2000)
     w.next_button.click()
-    assert w.stack.currentIndex() == 1
+    assert w.stack.currentIndex() == 2
     data = w.collect()
     assert data["paths"] == {"combat_log_dir": str(logs), "output_dir": str(tmp_path / "out")}
     assert w.write()
@@ -322,7 +328,7 @@ def test_saving_restarts_the_service_only_when_the_config_changed(qtbot, cfg, fa
     monkeypatch.setattr(settings.desktop, "remove_autostart", lambda: None)
     w = settings.SettingsWindow()
     qtbot.addWidget(w)
-    assert not w.wizard and w.sidebar.count() == 8
+    assert not w.wizard and w.sidebar.count() == 9
     qtbot.waitUntil(lambda: w.save_button.text() == "Save", timeout=3000)
 
     w.tray_at_login.toggle()                  # not in the config file: no restart
@@ -435,7 +441,7 @@ def test_a_problem_marks_its_page(qtbot, cfg, fake_recorder):
     w = settings.SettingsWindow()
     qtbot.addWidget(w)
     w.command.setText("no-such-recorder")
-    qtbot.waitUntil(lambda: w.sidebar.item(5).text().endswith("⚠"), timeout=2000)
+    qtbot.waitUntil(lambda: w.sidebar.item(6).text().endswith("⚠"), timeout=2000)
     assert "isn't installed" in w.checks["recorder_command"].text()
 
 
@@ -1383,7 +1389,10 @@ def test_settings_search_hides_other_pages(qtbot, cfg):
     assert shown and len(shown) < w.sidebar.count()
     assert not w.sidebar.item(w.sidebar.currentRow()).isHidden()
     w.page_search.setText("")
-    assert not any(w.sidebar.item(i).isHidden() for i in range(w.sidebar.count()))
+    hidden = [i for i in range(w.sidebar.count()) if w.sidebar.item(i).isHidden()]
+    assert hidden == [settings.PAGES.index("WildStar")]   # it isn't played
+    w.page_search.setText("wildstar")                     # nor is it said, but in the game choice
+    assert [i for i in range(w.sidebar.count()) if not w.sidebar.item(i).isHidden()] == [0]
 
 
 def make_video(clip, seconds=6, tracks=1):
@@ -1557,3 +1566,356 @@ def test_settings_cover_the_chat(qtbot, cfg, fake_recorder, monkeypatch):
     w.cover.click()
     r = w.collect()["recorder"]
     assert r["cover"] and r["cover_boxes"] == ["0,0.7,0.25,0.3"] and w.cover_button.isVisibleTo(w)
+
+
+# ── WildStar ──
+
+def test_wildstar_settings(qtbot, cfg, fake_recorder, tmp_path, monkeypatch):
+    monkeypatch.setattr(QMessageBox, "information", lambda *a: None)
+    monkeypatch.setattr(service, "install", lambda **k: None)
+    monkeypatch.setattr(settings.desktop, "remove_autostart", lambda: None)
+    monkeypatch.setattr(settings.desktop, "install_menu_entry", lambda: None)
+    data_dir = tmp_path / "NCSOFT" / "WildStar"
+    (data_dir / "AddonSaveData").mkdir(parents=True)
+    w = settings.SettingsWindow()
+    qtbot.addWidget(w)
+    assert w.game_buttons[config.WOW].isChecked() and w.wildstar_cover.isChecked()   # off by default
+    assert not w.wildstar_dir.isVisibleTo(w)
+    assert not w.wildstar_after_clips.isChecked() and not w.wildstar_button.isEnabled()
+
+    w.game_buttons[config.BOTH].click()                    # not found: the page says so
+    w.update_checks()
+    assert w.wildstar_dir.text() == "" and "Needed for clips" in w.checks["wildstar_dir"].text()
+    assert w.sidebar.item(0).text() == "Game and capture  ⚠" and w.wildstar_dir.isVisibleTo(w)
+    monkeypatch.setattr(wildstar, "find_data_dir", lambda: data_dir)
+    w.game_buttons[config.WOW].click()
+    w.game_buttons[config.BOTH].click()
+    assert w.wildstar_dir.text() == str(data_dir)
+    w.wildstar_button.click()
+    assert wildstar.addon_status(data_dir) == addon.INSTALLED and "Installed" in w.wildstar_hint.text()
+    w.wildstar_cover.click()
+    w.wildstar_after_clips.click()
+    w.save()
+    saved = config.load()
+    assert saved.wildstar and saved.wildstar_dir == data_dir
+    assert not saved.wildstar_cover and saved.wildstar_after_clips
+
+    w = settings.SettingsWindow()                          # another setting saved: these stay
+    qtbot.addWidget(w)
+    w.pad_after.setValue(w.pad_after.value() + 5)
+    w.save()
+    again = config.load()
+    assert again.pad_after == saved.pad_after + 5
+    assert (again.wildstar, again.wildstar_dir, again.wildstar_cover, again.wildstar_after_clips) \
+        == (True, data_dir, False, True)
+
+
+def make_moment(cfg, name, dungeon, **details):
+    return make_clip(cfg, name, kind="moment", dungeon=dungeon, label="Somewhere", result="kill",
+                     moments=[{"kind": "kill", "what": dungeon, "at": 35.0}], **details)
+
+
+def test_moments_of_both_games(qtbot, cfg):
+    make_moment(cfg, "a.mp4", "Killed Rare")
+    w = browser.ClipBrowser()
+    qtbot.addWidget(w)
+    w.set_mode(model.MOMENTS)
+    assert not w.filter_button.isVisibleTo(w)              # only WoW's: as before
+    assert w.tree.headerItem().text(2) == "Level"
+    make_moment(cfg, "b.mp4", "Killed Yeti", game="WildStar", run_start=RUN_START + 60)
+    w.reload()
+    assert w.filter_button.isVisibleTo(w) and w.filter_button.text() == "Showing: All"
+    assert w.tree.headerItem().text(2) == "Game"
+    assert [w.tree.topLevelItem(i).text(2) for i in range(2)] == ["WildStar", "WoW"]
+    w.filter_button.click()
+    assert w.filter_button.text() == "Showing: WoW" and w.current.dungeon == "Killed Rare"
+    w.filter_button.click()
+    assert w.filter_button.text() == "Showing: WildStar" and w.current.dungeon == "Killed Yeti"
+    assert w.facts.text().startswith("WildStar · ")
+    w.grab()                                               # its card is painted
+    w.set_mode(model.KEYS)
+    assert w.filter_button.text() == "Showing: All" and w.filter_button.isVisibleTo(w)
+    w.set_mode(model.MOMENTS)
+    assert w.cards.count() == 1                            # still WildStar's
+    (cfg.clips_dir / "a.mp4").unlink()
+    w.reload()
+    assert not w.filter_button.isVisibleTo(w) and w.cards.count() == 1
+    w.filter_button.click()
+    w.search.setText("wildstar")
+    assert w.cards.count() == 1
+
+
+# ── Which game is played ──
+
+@pytest.fixture
+def own_theme(qapp):
+    """The theme can follow the game: back to what the other tests have."""
+    theme.SETTINGS_FILE.unlink(missing_ok=True)
+    yield qapp
+    theme.SETTINGS_FILE.unlink(missing_ok=True)
+    theme.switch(qapp, theme.DESKTOP)
+    theme._current = theme.DEFAULT
+
+
+@pytest.fixture
+def data_dir(tmp_path):
+    folder = tmp_path / "NCSOFT" / "WildStar"
+    (folder / "AddonSaveData").mkdir(parents=True)
+    return folder
+
+
+@pytest.fixture
+def wild_cfg(cfg, data_dir):
+    data = config.load_raw()
+    config.choose_games(data, config.WILDSTAR)
+    data["paths"]["combat_log_dir"] = ""
+    data["wildstar"]["data_dir"] = str(data_dir)
+    config.save(data)
+    return config.load()
+
+
+def said(window, without=()) -> str:
+    """Every text a user can find in the window, tooltips too, on any page but those in without."""
+    from PySide6.QtWidgets import QAbstractButton, QGroupBox, QLabel, QLineEdit, QWidget
+    texts = []
+    for w in [window, *window.findChildren(QWidget)]:
+        page, hidden = w, any(p is w or p.isAncestorOf(w) for p in without)
+        while page is not None and page is not window:   # a page that isn't on top counts too
+            stacked = page.parentWidget() is not None and hasattr(page.parentWidget(), "setCurrentIndex")
+            hidden |= page.isHidden() and not stacked
+            page = page.parentWidget()
+        if hidden:
+            continue
+        texts.append(w.toolTip())
+        if isinstance(w, (QAbstractButton, QLabel)):
+            texts.append(w.text())
+        if isinstance(w, QGroupBox):
+            texts.append(w.title())
+        if isinstance(w, QLineEdit):
+            texts.append(w.placeholderText())
+    return "\n".join(texts)
+
+
+WOW_WORDS = ("WoW", "World of Warcraft", "ombat log", "Mythic", "keystone", "Keystone", "Talebound",
+             "raid", "Raid", "Moments", "lust")
+
+
+def wizard(qtbot, choice, out, monkeypatch, answer=QMessageBox.Yes):
+    """The first-run setup, through to its folders step with choice picked."""
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: asked.append(a[2]) or answer)
+    monkeypatch.setattr(QMessageBox, "information", lambda *a: None)
+    w = settings.SettingsWindow()
+    qtbot.addWidget(w)
+    w.game_buttons[choice].click()
+    w.next_button.click()
+    assert w.stack.currentIndex() == 1
+    w.out_dir.setText(str(out))
+    return w, asked
+
+
+def test_wizard_for_wildstar(qtbot, no_config, fake_recorder, tmp_path, data_dir, monkeypatch, own_theme):
+    monkeypatch.setattr(wildstar, "find_data_dir", lambda: data_dir)
+    w, asked = wizard(qtbot, config.WILDSTAR, tmp_path / "out", monkeypatch)
+    assert theme.current() == "toon"
+    assert w.wildstar_dir.text() == str(data_dir)                 # found by itself
+    assert w.wildstar_button.isVisibleTo(w) and w.wildstar_button.text() == "Install add-on"
+    assert not w.log_dir.isVisibleTo(w)
+    w.next_button.click()                                         # no combat log folder needed
+    assert w.stack.currentIndex() == 2 and len(asked) == 1 and "Fight Notes" in asked[0]
+    assert wildstar.addon_status(data_dir) == addon.INSTALLED
+    w.write()
+    saved = config.load()
+    assert saved.wildstar_only and saved.wildstar_dir == data_dir and config.problems(saved) == []
+    assert not theme.SETTINGS_FILE.exists() or theme._picked() is None
+
+
+def test_wizard_for_both_and_without_wildstars_folder(qtbot, no_config, fake_recorder, tmp_path,
+                                                      monkeypatch, own_theme):
+    w, asked = wizard(qtbot, config.BOTH, tmp_path / "out", monkeypatch)
+    assert theme.current() == theme.DEFAULT
+    assert w.log_dir.isVisibleTo(w) and w.wildstar_dir.isVisibleTo(w)
+    w.next_button.click()
+    assert w.stack.currentIndex() == 1                            # WoW's folder is needed
+    w.log_dir.setText(str(tmp_path))
+    w.next_button.click()                                         # WildStar's can come later
+    assert w.stack.currentIndex() == 2 and asked == []
+    w.write()
+    assert config.load().wow and config.load().wildstar
+
+
+def test_the_theme_follows_the_game_until_one_is_picked(qtbot, wild_cfg, own_theme):
+    theme._current = theme.DEFAULT
+    theme.follow(own_theme)
+    assert theme.current() == "toon"
+    w = settings.SettingsWindow()
+    qtbot.addWidget(w)
+    assert w.theme_buttons["toon"].isChecked()
+    w.game_buttons[config.BOTH].click()
+    assert theme.current() == theme.DEFAULT and w.theme_buttons[theme.DEFAULT].isChecked()
+    w.reject()                                                    # not saved: back to WildStar's
+    assert theme.current() == "toon"
+    theme.pick(own_theme, theme.DEFAULT)                          # their own pick, even the default
+    theme.follow(own_theme, config.WILDSTAR)
+    theme.follow(own_theme)
+    assert theme.current() == theme.DEFAULT
+
+
+def test_settings_for_wildstar_alone_say_nothing_of_wow(qtbot, wild_cfg, fake_recorder, own_theme):
+    w = settings.SettingsWindow()
+    qtbot.addWidget(w)
+    shown = [settings.PAGES[i] for i in range(w.sidebar.count()) if not w.sidebar.item(i).isHidden()]
+    assert "WoW addon" not in shown and "WildStar" not in shown and len(shown) == len(settings.PAGES) - 2
+    text = said(w, without=(w.stack.widget(4), w.stack.widget(5)))   # not in the list
+    text = text.replace("Linux WoW Recorder", "").replace("linux-wow-recorder", "") \
+        .replace("World of Warcraft", "", 1).replace("Your WoW clips are kept.", "")
+    found = [line for line in text.splitlines() if any(word in line for word in WOW_WORDS)]
+    assert found == []
+    before = config.load_raw()
+    assert w.collect() == before                                  # what's hidden is kept
+
+
+def test_settings_for_wow_alone_name_wildstar_only_in_the_choice(qtbot, cfg, fake_recorder):
+    w = settings.SettingsWindow()
+    qtbot.addWidget(w)
+    found = [i for i in range(w.sidebar.count()) if not w.sidebar.item(i).isHidden()
+             and "wildstar" in w.page_text(i).lower()]
+    assert found == [0] and w.page_text(0).lower().count("wildstar") == 1
+    assert w.log_dir.isVisibleTo(w)
+
+
+def test_turning_wildstar_on_offers_the_addon(qtbot, cfg, fake_recorder, data_dir, monkeypatch, own_theme):
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: asked.append(a[2]) or QMessageBox.Yes)
+    monkeypatch.setattr(QMessageBox, "information", lambda *a: None)
+    monkeypatch.setattr(service, "install", lambda **k: None)
+    monkeypatch.setattr(settings.desktop, "remove_autostart", lambda: None)
+    monkeypatch.setattr(settings.desktop, "install_menu_entry", lambda: None)
+    monkeypatch.setattr(wildstar, "find_data_dir", lambda: data_dir)
+    w = settings.SettingsWindow()
+    qtbot.addWidget(w)
+    w.game_buttons[config.WILDSTAR].click()
+    w.save()
+    assert len(asked) == 1 and wildstar.addon_status(data_dir) == addon.INSTALLED
+    assert config.load().wildstar_only and config.load().combat_log_dir   # WoW's folder is kept
+
+
+def test_turning_off_the_game_being_recorded_says_its_recording_waits(qtbot, cfg, fake_recorder,
+                                                                      data_dir, monkeypatch, own_theme):
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: asked.append(a[2]) or QMessageBox.No)
+    monkeypatch.setattr(settings.state, "read", lambda *a: {"state": "recording", "flavor": "Retail"})
+    monkeypatch.setattr(wildstar, "find_data_dir", lambda: data_dir)
+    w = settings.SettingsWindow()
+    qtbot.addWidget(w)
+    w.game_buttons[config.WILDSTAR].click()
+    w.save()
+    w.game_buttons[config.BOTH].click()
+    w.save()
+    assert "waits uncut until WoW is on again" in asked[0] and "after the next session" not in asked[0]
+    assert "cut after the next session" in asked[1]
+
+
+def wildstar_clips(cfg):
+    make_moment(cfg, "wow.mp4", "Killed Rare")
+    make_moment(cfg, "f1.mp4", "Killed Yeti", game="WildStar", run_start=RUN_START + 60)
+    make_moment(cfg, "f2.mp4", "Death", game="WildStar", run_start=RUN_START + 120,
+                deaths=[{"name": "Me", "at": 9.0}])
+    make_clip(cfg, "d.mp4", dungeon="Stormtalon's Lair", label="Dungeon", result="dungeon",
+              kind="dungeon", game="WildStar", run_start=RUN_START + 30, deaths_total=1,
+              bosses_killed=1, clip_start=RUN_START, recording="s.mkv",
+              encounters=[{"name": "Stormtalon", "start": 60.0, "end": 120.0, "killed": True},
+                          {"name": "Arcanist", "start": 200.0, "end": 220.0, "killed": False}],
+              deaths=[{"name": "You", "at": 90.0}])
+
+
+def names(w):
+    return [w.tree.topLevelItem(i).text(1) for i in range(w.tree.topLevelItemCount())]
+
+
+def test_browser_for_wildstar_alone(qtbot, wild_cfg, own_theme, monkeypatch):
+    wildstar_clips(wild_cfg)
+    w = browser.ClipBrowser()
+    qtbot.addWidget(w)
+    tabs = [b.text() for b in w.mode_buttons.values() if b.isVisibleTo(w)]
+    assert tabs == ["Fights", "Deaths", "Dungeons", "Full sessions"]
+    assert not any(b.isVisibleTo(w) for b in (*w.game_buttons.values(), w.filter_button, w.tell_button))
+    assert sorted(names(w)) == ["Death", "Killed Yeti"]           # WoW's aren't listed
+    assert "WildStar" not in w.facts.text()
+    w.pick_view(2)
+    assert w.mode == model.DEATHS and names(w) == ["Death"]
+    w.pick_view(3)
+    assert names(w) == ["Stormtalon's Lair"] and w.tell_button.isVisibleTo(w)
+    assert "1/2 tough foes killed" in w.facts.text() and w.result_chip.text() == "Dungeon"
+    w.pick_view(5)                                                # there's no fifth
+    assert w.mode == model.DUNGEONS
+    w.grab()
+    told = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *a: told.append(a[2]))
+    w.show_shortcuts()                                            # what it lists follows the game
+    assert "Fights, Deaths, Dungeons, Full sessions" in told[0] and "casts" not in told[0]
+    for path in wild_cfg.clips_dir.iterdir():
+        path.unlink()
+    for mode in model.WILDSTAR_MODES:
+        w.set_mode(mode)
+        w.reload()
+        text = said(w) + w.no_video.text()
+        assert not any(word in text for word in WOW_WORDS), mode
+    again = browser.ClipBrowser()
+    qtbot.addWidget(again)
+    assert again.mode == model.SESSIONS                           # the view is remembered
+
+
+def test_browser_for_both(qtbot, wild_cfg):
+    data = config.load_raw()
+    config.choose_games(data, config.BOTH)
+    data["paths"]["combat_log_dir"] = str(wild_cfg.output_dir)
+    config.save(data)
+    wildstar_clips(wild_cfg)
+    w = browser.ClipBrowser()
+    qtbot.addWidget(w)
+    assert w.mode == model.KEYS and w.mode_buttons[model.RAIDS].isVisibleTo(w)   # as before
+    w.set_mode(model.MOMENTS)
+    assert w.cards.count() == 4 and w.filter_button.isVisibleTo(w)
+    w.game_buttons[config.WILDSTAR].click()
+    assert w.mode == model.FIGHTS and w.cards.count() == 2
+    assert not w.mode_buttons[model.RAIDS].isVisibleTo(w)
+    w.game_buttons[config.WOW].click()
+    assert w.mode == model.MOMENTS and w.cards.count() == 4
+
+
+def test_browser_for_wow_alone_doesnt_name_wildstar(qtbot, cfg):
+    w = browser.ClipBrowser()
+    qtbot.addWidget(w)
+    for mode in model.WOW_MODES:
+        w.set_mode(mode)
+        assert "WildStar" not in said(w) + w.no_video.text()
+    assert not w.tell_button.isVisibleTo(w)
+
+
+def test_tell_us_makes_the_file_and_opens_the_page(qtbot, wild_cfg, tmp_path, monkeypatch, own_theme):
+    from PySide6.QtGui import QDesktopServices
+    wildstar_clips(wild_cfg)
+    asked, told, opened, spans = [], [], [], []
+    answer = [QMessageBox.No]
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: asked.append(a[2]) or answer[0])
+    monkeypatch.setattr(QMessageBox, "information", lambda *a: told.append(a[2]))
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
+    monkeypatch.setattr(tellus.logs, "default_report_folder", lambda: tmp_path / "Documents")
+    tellus.tell_us(None)
+    assert not opened and not (tmp_path / "Documents").exists()   # they said no
+    assert "your characters' names" in asked[0] and "can still slip through" in asked[0] and "Nothing is sent" in asked[0]
+    answer[0] = QMessageBox.Yes
+    tellus.tell_us(None)
+    [made] = (tmp_path / "Documents").iterdir()
+    assert made.name in told[0] and "Fight Notes" in made.read_text()
+    assert opened[0].startswith("file:") and opened[1].endswith("/issues")
+    w = browser.ClipBrowser()
+    qtbot.addWidget(w)
+    w.set_mode(model.DUNGEONS)
+    monkeypatch.setattr(browser, "tell_us", lambda parent, span: spans.append(span))
+    w.tell_button.click()                                         # its recording is gone
+    wild_cfg.processed_dir.mkdir(parents=True)
+    write_sidecar(wild_cfg.processed_dir / "s.mkv", {"recording_start": 5.0, "length": 100.0})
+    w.tell_button.click()
+    assert spans == [(RUN_START, RUN_START + 500.0), (5.0, 105.0)]

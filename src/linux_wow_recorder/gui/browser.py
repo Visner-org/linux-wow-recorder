@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComb
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 import shiboken6
-from .. import APP_NAME, APP_TITLE, __version__, config, cooldowns, hidechat, highlight, live, service, state, tracks
+from .. import APP_NAME, APP_TITLE, __version__, config, cooldowns, hidechat, highlight, live, service, state, tracks, wildstar
 from ..clips import (SHORT_CUT_SECONDS, media_length, read_sidecar, set_keep, sidecar_path,
                      thumbnail_command, thumbnail_path, thumbnail_time, write_sidecar)
 from ..config import ConfigError
@@ -30,10 +30,21 @@ from .compare import CompareWindow
 from .draw import DrawPage
 from .hidechat import HideChatDialog
 from .mixer import Mixer, sound_output
+from .tellus import TELL_TEXT, tell_us
 
 COLUMNS = ["Date", "Dungeon", "Level", "Result", "Length", "Deaths", "Kept"]
 SESSION_COLUMNS = ["Date", "Dungeons", "Level", "Runs", "Length", "Deaths", "Kept"]
 RAID_COLUMNS = ["Date", "Boss", "Pull", "Result", "Length", "Deaths", "Kept"]
+WILDSTAR_COLUMNS = ["Date", "What", "", "Where", "Length", "Deaths", "Kept"]
+# WildStar's views: the search box's text, and what an empty list says.
+WILDSTAR_VIEWS = {
+    model.FIGHTS: ("Search fights and zones",
+                   "Fights show up here once WildStar closes. They need the Fight Notes add-on."),
+    model.DEATHS: ("Search deaths and zones",
+                   "Fights you died in show up here once WildStar closes."),
+    model.DUNGEONS: ("Search dungeons",
+                     "Dungeons show up here once WildStar closes, each as one clip."),
+}
 PREVIEW_MS = 3000
 CLIP_ROLE = Qt.UserRole + 2          # a card's model.ClipInfo
 THUMB = QSize(128, 72)               # a card's picture
@@ -58,6 +69,7 @@ class Timeline(QWidget):
     BOSS = (4, 18)    # lanes: (top, bottom), px
     TRACK = (23, 31)
     EVENTS = (36, 50)
+    wildstar = False   # the legend's words, in WildStar's views
     LEGEND_Y = 64     # baseline
 
     def __init__(self):
@@ -129,7 +141,7 @@ class Timeline(QWidget):
                 x0, x1 = self._x(s.start) + gap, max(self._x(s.end) - gap, self._x(s.start) + 3)
                 rect = QRectF(x0, self.BOSS[0], x1 - x0, self.BOSS[1] - self.BOSS[0])
                 if s.kind == "kill":
-                    p.setPen(Qt.NoPen)
+                    p.setPen(theme.outline())
                     p.setBrush(theme.color("kill"))
                 else:
                     fill = QColor(muted)
@@ -147,6 +159,12 @@ class Timeline(QWidget):
         p.setPen(Qt.NoPen)
         p.setBrush(rest)
         p.drawRoundedRect(track, 4, 4)
+        line = theme.ink()
+        if line:
+            p.setPen(theme.outline())
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(track.adjusted(-1, -1, 1, 1), 5, 5)
+            p.setPen(Qt.NoPen)
         if self.length:
             played = QRectF(track.left(), track.top(), self._x(self.position) - self.PAD, track.height())
             p.setBrush(theme.played(track))
@@ -179,9 +197,13 @@ class Timeline(QWidget):
             # The playhead: a knob in the text colour, ringed with the highlight, so it stands
             # out from the played part and the kills.
             x = self._x(self.position)
+            knob = QRectF(x - 7, sum(self.TRACK) / 2 - 7, 14, 14)
+            if line:
+                p.setPen(theme.outline(6))
+                p.drawEllipse(knob)
             p.setPen(QPen(pal.highlight().color(), 3))
             p.setBrush(pal.windowText())
-            p.drawEllipse(QRectF(x - 7, sum(self.TRACK) / 2 - 7, 14, 14))
+            p.drawEllipse(knob)
 
         self._paint_legend(p, pal, muted)
         p.end()
@@ -192,6 +214,8 @@ class Timeline(QWidget):
         p.setFont(font)
         metrics = p.fontMetrics()
         items = [("kill", "Kill"), ("wipe", "Wipe"), ("death", "Death"), ("lust", "Lust")]
+        if self.wildstar:
+            items = [("kill", "Killed"), ("wipe", "Not killed"), ("death", "Death")]
         widths = [14 + 4 + metrics.horizontalAdvance(text) for _, text in items]
         x = self.width() - self.PAD - sum(widths) - 14 * (len(items) - 1)
         y = self.LEGEND_Y
@@ -722,6 +746,9 @@ class ClipBrowser(theme.Themed, QWidget):
                                 (model.TALES, "Talebound", "A clip for each Talebound tale"),
                                 (model.MOMENTS, "Moments",
                                  "Deaths, level-ups and elite kills outside dungeons"),
+                                (model.FIGHTS, "Fights", "A clip for each fight"),
+                                (model.DEATHS, "Deaths", "The fights you died in"),
+                                (model.DUNGEONS, "Dungeons", "A clip for each whole dungeon"),
                                 (model.SESSIONS, "Full sessions",
                                  "The whole recording of each time you played")):
             b = QPushButton(text)
@@ -731,13 +758,31 @@ class ClipBrowser(theme.Themed, QWidget):
             b.setProperty("tab", True)   # theme.py draws these as tabs
             self.mode_group.addButton(b)
             self.mode_buttons[mode] = b
+        self.mode_tips = {mode: b.toolTip() for mode, b in self.mode_buttons.items()}
         self.mode_group.buttonClicked.connect(lambda b: self.set_mode(b.property("mode")))
-        for n, b in enumerate(self.mode_buttons.values(), 1):   # Ctrl+1 to Ctrl+5
-            b.setToolTip(f"{b.toolTip()} (Ctrl+{n})")
-            QShortcut(QKeySequence(f"Ctrl+{n}"), self, b.click)
+        for n in range(1, len(model.WOW_MODES) + 1):   # Ctrl+1 to Ctrl+5: the views on show
+            QShortcut(QKeySequence(f"Ctrl+{n}"), self, lambda n=n: self.pick_view(n))
+        # Whose views: a choice only for those who play both games.
+        self.game_view = config.WOW
+        game_group = QButtonGroup(self)
+        self.game_buttons = {}
+        games = QHBoxLayout()
+        games.setSpacing(0)
+        for game, text in ((config.WOW, "WoW"), (config.WILDSTAR, "WildStar")):
+            b = QPushButton(text)
+            b.setToolTip(f"{text}'s clips")
+            b.setCheckable(True)
+            b.setProperty("tab", True)
+            b.clicked.connect(lambda _=False, game=game: self.set_game(game))
+            b.hide()
+            game_group.addButton(b)
+            self.game_buttons[game] = b
+            games.addWidget(b)
+        games.addStretch(1)
         # The result filter: one button that steps through All, Completed, Abandoned (or the
-        # raid's All, Kills, Wipes) and says which is on.
-        self.filter_key = "all"
+        # raid's All, Kills, Wipes) and says which is on. Moments and full sessions filter by game
+        # instead, once both games have some.
+        self.filter_key = self.game_key = "all"
         self.filter_button = QPushButton()
         self.filter_button.clicked.connect(self.next_filter)
         # The order of the cards: one button that steps through SORTS, like the filter.
@@ -785,7 +830,8 @@ class ClipBrowser(theme.Themed, QWidget):
         self.flash_timer = QTimer(self, interval=500)
         self.flash_timer.timeout.connect(self.flash)
         self.cards = QListWidget()
-        self.cards.setItemDelegate(ClipCard(self.thumbnail, self.cards, self.flashing))
+        self.cards.setItemDelegate(ClipCard(self.thumbnail, self.cards, self.flashing,
+                                             lambda: self.game_view == config.WOW))
         self.cards.setUniformItemSizes(True)
         self.cards.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.cards.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -801,6 +847,12 @@ class ClipBrowser(theme.Themed, QWidget):
         self.list_stack.addWidget(self.cards)
         self.list_stack.addWidget(self.tree)
         self.count = QLabel()
+        self.tell_button = QPushButton(TELL_TEXT)
+        self.tell_button.setToolTip("Makes a file about it for you to share")
+        self.tell_button.clicked.connect(self.tell)
+        below = QHBoxLayout()
+        below.addWidget(self.count, 1)
+        below.addWidget(self.tell_button)
 
         # While WoW is being recorded: its newest frame, to check it records the right thing.
         self.live_box = QGroupBox("Recording now")
@@ -850,9 +902,10 @@ class ClipBrowser(theme.Themed, QWidget):
         lv.addWidget(self.checklist)
         lv.addWidget(self.live_box)
         lv.addLayout(top)
+        lv.addLayout(games)
         lv.addLayout(shown)
         lv.addWidget(self.list_stack, 1)
-        lv.addWidget(self.count)
+        lv.addLayout(below)
 
         # ── Right: player, timeline, details, actions ──
         before = {shiboken6.getCppPointer(win)[0] for win in QGuiApplication.allWindows()}
@@ -1080,7 +1133,7 @@ class ClipBrowser(theme.Themed, QWidget):
             "Make a highlight: save part of this clip as a clip of its own (I and O mark it)",
             self.start_highlight, "cut")
         self.compare_button = self._tool_button(
-            "Compare: watch this beside another clip of the same boss or dungeon (or pick two "
+            "Compare: watch this beside another clip of the same fight or dungeon (or pick two "
             "clips with Ctrl)", self.compare, "compare")
         self.compare_window: CompareWindow | None = None
         self.draw_button = self._tool_button(
@@ -1169,8 +1222,9 @@ class ClipBrowser(theme.Themed, QWidget):
         sort = self.settings.value("sort")
         self.sort_key = sort if sort in model.SORTS else "newest"
         self.show_sort_button()
-        mode = self.settings.value("mode")
-        self.mode = mode if mode in (model.RAIDS, model.SESSIONS, model.MOMENTS, model.TALES) else model.KEYS
+        if self.settings.value("game_view") == config.WILDSTAR:
+            self.game_view = config.WILDSTAR
+        self.mode = self.saved_mode()
         self.mode_buttons[self.mode].setChecked(True)
         self.show_mode()
         self.reload()
@@ -1198,7 +1252,8 @@ class ClipBrowser(theme.Themed, QWidget):
         self.no_video.setStyleSheet(
             f"background: black; color: {theme.muted().name()}; font-size: 15px;")
         self.checklist.setStyleSheet(
-            f"QFrame#checklist {{ border: 1px solid {theme.color('warning').name()};"
+            f"QFrame#checklist {{ border: {2 if theme.ink() else 1}px solid"
+            f" {theme.color('warning').name()};"
             " border-radius: 6px; }")
         if self.current:
             self.show_details(self.current)
@@ -1417,27 +1472,91 @@ class ClipBrowser(theme.Themed, QWidget):
         """Whether Settings > Clips window has this part (a config.CLIPS_WINDOW key) on."""
         return not self.cfg or self.cfg.clips_window.get(part, True)
 
+    def modes(self) -> list[str]:
+        """The game's views that Settings > Clips window has on, in order."""
+        parts = {model.RAIDS: "raids", model.TALES: "tales", model.MOMENTS: "moments",
+                 model.SESSIONS: "full_sessions"}
+        modes = model.WILDSTAR_MODES if self.game_view == config.WILDSTAR else model.WOW_MODES
+        return [m for m in modes if m not in parts or self.part_on(parts[m])]
+
     def show_parts(self):
-        """The views Settings > Clips window has on; Keystones alone needs no button."""
-        raids, sessions = self.part_on("raids"), self.part_on("full_sessions")
-        moments, tales = self.part_on("moments"), self.part_on("tales")
-        self.mode_buttons[model.RAIDS].setVisible(raids)
-        self.mode_buttons[model.TALES].setVisible(tales)
-        self.mode_buttons[model.SESSIONS].setVisible(sessions)
-        self.mode_buttons[model.MOMENTS].setVisible(moments)
-        self.mode_buttons[model.KEYS].setVisible(raids or sessions or moments or tales)
-        if ((self.mode == model.RAIDS and not raids) or (self.mode == model.SESSIONS and not sessions)
-                or (self.mode == model.MOMENTS and not moments)
-                or (self.mode == model.TALES and not tales)):
-            self.mode = model.KEYS
-            self.mode_buttons[model.KEYS].setChecked(True)
+        """The game's views; one alone needs no button. The games' buttons only for both."""
+        both = bool(self.cfg and self.cfg.wow and self.cfg.wildstar)
+        game = self.game_view
+        if self.cfg and not both:
+            game = config.WILDSTAR if self.cfg.wildstar_only else config.WOW
+        changed = game != self.game_view
+        self.game_view = game
+        for key, b in self.game_buttons.items():
+            b.setVisible(both)
+            b.setChecked(key == game)
+        modes = self.modes()
+        numbers = model.WILDSTAR_MODES if game == config.WILDSTAR else model.WOW_MODES
+        for mode, b in self.mode_buttons.items():
+            b.setVisible(mode in modes and len(modes) > 1)
+            if mode in numbers:
+                b.setToolTip(f"{self.mode_tips[mode]} (Ctrl+{numbers.index(mode) + 1})")
+        if changed or self.mode not in modes:
+            self.mode = self.saved_mode() if changed else modes[0]
+            if self.mode not in modes:
+                self.mode = modes[0]
+            self.mode_buttons[self.mode].setChecked(True)
             self.current = None
             self.show_mode()
 
+    def saved_mode(self) -> str:
+        """The view last used for this game."""
+        wild = self.game_view == config.WILDSTAR
+        modes = model.WILDSTAR_MODES if wild else model.WOW_MODES
+        mode = self.settings.value("wildstar_mode" if wild else "mode")
+        return mode if mode in modes else modes[0]
+
+    def set_game(self, game: str):
+        """The other game's views, for those who play both."""
+        if game == self.game_view:
+            return
+        self.settings.setValue("game_view", game)
+        self.game_view = game
+        self.mode = self.saved_mode()
+        self.mode_buttons[self.mode].setChecked(True)
+        self.current = None
+        self.show_mode()
+        self.reload()
+
+    def pick_view(self, n: int):
+        """Ctrl+n: the nth of the game's views, when it's on show."""
+        modes = model.WILDSTAR_MODES if self.game_view == config.WILDSTAR else model.WOW_MODES
+        if n <= len(modes) and modes[n - 1] in self.modes():
+            self.mode_buttons[modes[n - 1]].click()
+
+    def listed(self, clip: model.ClipInfo) -> bool:
+        """Whether the clip is one of this view's."""
+        return model.in_mode(clip, self.mode) and (
+            self.game_view == config.WOW or clip.game == wildstar.NAME)
+
+    def tell(self):
+        """A report about a dungeon, for the project's issues page: about the clip's recording."""
+        d = self.current.details if self.current else {}
+        span = None
+        if d.get("clip_start"):
+            span = d["clip_start"], d["clip_start"] + (d.get("clip_length") or 0)
+            try:
+                whole = read_sidecar(self.cfg.processed_dir / d["recording"])
+                span = whole["recording_start"], whole["recording_start"] + whole["length"]
+            except (OSError, ValueError, TypeError, KeyError):
+                pass   # the full recording is gone: the clip's own stretch
+        tell_us(self, span)
+
     def fill_list(self, *_args, select=None):
         select = str(select or (self.current.path if self.current else "")) or None
-        key = "all" if self.mode in (model.SESSIONS, model.MOMENTS, model.TALES) else self.filter_key
-        shown = [c for c in self.clips if model.in_mode(c, self.mode)
+        games = self.by_game() and self.both_games()   # both: which one each is of matters
+        if self.by_game() and not games:
+            self.game_key = "all"
+        self.tree.headerItem().setText(2, "Game" if games else self.columns()[2])
+        self.tree.setColumnHidden(2, self.game_view == config.WILDSTAR)   # no levels, no pulls
+        self.show_filter_button()
+        key = "all" if not self.filters() else self.game_key if self.by_game() else self.filter_key
+        shown = [c for c in self.clips if self.listed(c)
                  and model.matches(c, key, self.search.text().strip())]
         shown = model.sort_clips(shown, self.sort_key)   # the cards' order; the table sorts by its columns
 
@@ -1460,7 +1579,7 @@ class ClipBrowser(theme.Themed, QWidget):
                 time.strftime("%Y-%m-%d %H:%M", time.localtime(c.started)),
                 c.dungeon + (" (highlight)" if c.highlight else "")
                 + (" (chat hidden)" if c.chat_hidden else ""),
-                f"#{c.pull}" if c.pull else f"+{c.level}" if c.level else "",
+                c.game if games else f"#{c.pull}" if c.pull else f"+{c.level}" if c.level else "",
                 c.result_text,
                 c.length,
                 "" if c.deaths is None else str(c.deaths),
@@ -1468,7 +1587,7 @@ class ClipBrowser(theme.Themed, QWidget):
             ])
             item.setData(0, Qt.UserRole, str(c.path))
             item.setData(0, Qt.UserRole + 1, c.started)
-            item.setData(2, Qt.UserRole + 1, c.pull or c.level or 0)
+            item.setData(2, Qt.UserRole + 1, c.game if games else c.pull or c.level or 0)
             item.setData(5, Qt.UserRole + 1, c.deaths or 0)
             self.tree.addTopLevelItem(item)
         self.tree.setSortingEnabled(True)
@@ -1482,7 +1601,7 @@ class ClipBrowser(theme.Themed, QWidget):
         self.show_count()
 
     def show_count(self):
-        total = sum(model.in_mode(c, self.mode) for c in self.clips)
+        total = sum(self.listed(c) for c in self.clips)
         text = f"{self.shown} of {total} " + ("full sessions" if self.mode == model.SESSIONS else "clips")
         if self.shown == 0 and total:
             text += " (nothing matches the search or filter)"
@@ -1495,11 +1614,14 @@ class ClipBrowser(theme.Themed, QWidget):
                  ("C", "Show or hide the casts"), ("D", "Draw on the paused frame"),
                  ("Esc", "Leave full screen, drawing or a highlight"),
                  ("Ctrl+F", "Search the list"), ("Up / Down in search", "Next or previous clip"),
-                 ("Ctrl+1 to 5", "Keystones, Raids, Talebound, Moments, Full sessions"),
                  ("Delete", "Delete the selected clips"))
 
     def show_shortcuts(self):
-        rows = "".join(f"<tr><td><b>{k}</b>&nbsp;&nbsp;</td><td>{v}</td></tr>" for k, v in self.SHORTCUTS)
+        wild = self.game_view == config.WILDSTAR
+        modes = model.WILDSTAR_MODES if wild else model.WOW_MODES
+        keys = [(k, v) for k, v in self.SHORTCUTS if not (wild and k == "C")]   # no casts in its clips
+        keys.insert(-1, (f"Ctrl+1 to {len(modes)}", ", ".join(self.mode_buttons[m].text() for m in modes)))
+        rows = "".join(f"<tr><td><b>{k}</b>&nbsp;&nbsp;</td><td>{v}</td></tr>" for k, v in keys)
         QMessageBox.information(self, "Keyboard shortcuts", f"<table>{rows}</table>")
 
     def focus_search(self):
@@ -1550,43 +1672,70 @@ class ClipBrowser(theme.Themed, QWidget):
         return [by_path[p] for p in paths if p in by_path]
 
     def set_mode(self, mode: str):
-        """Keystones (dungeon clips), Raids (boss pull clips) or Full sessions (the recordings)."""
+        """One of the game's views: a kind of clips, or Full sessions (the recordings)."""
         if mode == self.mode:
             return
         self.mode = mode
-        self.settings.setValue("mode", mode)
+        self.settings.setValue("wildstar_mode" if self.game_view == config.WILDSTAR else "mode", mode)
         self.current = None   # a clip isn't in the sessions list, nor the other way round
         self.show_mode()
         self.reload()
 
     def show_mode(self):
-        sessions, raids = self.mode == model.SESSIONS, self.mode == model.RAIDS
-        if self.filter_key not in self.filters():   # Kills isn't Completed: back to All
+        raids = self.mode == model.RAIDS
+        if self.filter_key not in (self.filters() or model.FILTERS):   # Kills isn't Completed: back to All
             self.filter_key = "all"
         moments = self.mode == model.MOMENTS
-        self.filter_button.setVisible(not sessions and not moments and self.mode != model.TALES)   # results are per run
         self.show_filter_button()
-        self.search.setPlaceholderText("Search bosses and raids" if raids else
+        self.timeline.wildstar = self.game_view == config.WILDSTAR
+        self.tell_button.setVisible(self.mode == model.DUNGEONS)
+        self.search.setPlaceholderText("Search full sessions" if self.timeline.wildstar
+                                       and self.mode == model.SESSIONS else
+                                       WILDSTAR_VIEWS[self.mode][0] if self.mode in WILDSTAR_VIEWS else
+                                       "Search bosses and raids" if raids else
                                        "Search moments and zones" if moments else
                                        "Search tales" if self.mode == model.TALES else
                                        "Search dungeons")
-        self.tree.setHeaderLabels(SESSION_COLUMNS if sessions else RAID_COLUMNS if raids
-                                  else COLUMNS)
+        self.tree.setHeaderLabels(self.columns())
+
+    def columns(self) -> list[str]:
+        """The table's headings in this view."""
+        if self.game_view == config.WILDSTAR:
+            return WILDSTAR_COLUMNS
+        return (SESSION_COLUMNS if self.mode == model.SESSIONS else
+                RAID_COLUMNS if self.mode == model.RAIDS else COLUMNS)
+
+    def by_game(self) -> bool:
+        """Whether this view filters by game: results are per run, and it doesn't list runs."""
+        return self.game_view == config.WOW and self.mode in (model.SESSIONS, model.MOMENTS)
+
+    def both_games(self) -> bool:
+        return len({c.game for c in self.clips if self.listed(c)}) > 1
 
     def filters(self) -> dict[str, str]:
+        """What the filter button steps through; nothing in views without one."""
+        if self.game_view == config.WILDSTAR or self.mode == model.TALES:
+            return {}
+        if self.by_game():
+            return model.GAME_FILTERS
         return model.RAID_FILTERS if self.mode == model.RAIDS else model.FILTERS
 
     def next_filter(self):
         keys = list(self.filters())
-        self.filter_key = keys[(keys.index(self.filter_key) + 1) % len(keys)]
-        self.show_filter_button()
+        if self.by_game():
+            self.game_key = keys[(keys.index(self.game_key) + 1) % len(keys)]
+        else:
+            self.filter_key = keys[(keys.index(self.filter_key) + 1) % len(keys)]
         self.fill_list()
 
     def show_filter_button(self):
         filters = self.filters()
-        keys = list(filters)
-        following = filters[keys[(keys.index(self.filter_key) + 1) % len(keys)]]
-        self.filter_button.setText(f"Showing: {filters[self.filter_key]}")
+        self.filter_button.setVisible(self.both_games() if self.by_game() else bool(filters))
+        if not filters:
+            return
+        keys, now = list(filters), self.game_key if self.by_game() else self.filter_key
+        following = filters[keys[(keys.index(now) + 1) % len(keys)]]
+        self.filter_button.setText(f"Showing: {filters[now]}")
         self.filter_button.setToolTip(f"Click for: {following}")
 
     def next_sort(self):
@@ -1660,14 +1809,18 @@ class ClipBrowser(theme.Themed, QWidget):
             self.player.setSource(QUrl())
             sessions = self.mode == model.SESSIONS
             raids = self.mode == model.RAIDS
-            if any(model.in_mode(c, self.mode) for c in self.clips):
+            if any(self.listed(c) for c in self.clips):
                 empty = "Pick a full session from the list." if sessions else "Pick a clip from the list."
+            elif self.mode in WILDSTAR_VIEWS:
+                empty = WILDSTAR_VIEWS[self.mode][1]
             elif raids:
                 empty = "Raid boss clips show up here after your first boss pull."
             elif self.mode == model.TALES:
                 empty = "Talebound tale clips show up here after your first tale."
             elif self.mode == model.MOMENTS:
                 empty = "Deaths, level-ups and elite kills show up here once WoW closes."
+                if self.cfg and self.cfg.wildstar:
+                    empty += "\nSo do WildStar's fights, once it closes."
             elif sessions:
                 empty = ("Full recordings show up here once a session has been cut into clips. "
                          "They're kept for as long as Settings > Clips and storage > "
@@ -1676,8 +1829,9 @@ class ClipBrowser(theme.Themed, QWidget):
                 empty = "Clips show up here after your first dungeon run."
             self.no_video.setText(empty)
             self.video_stack.setCurrentWidget(self.no_video)
-            what = "full sessions" if sessions else "raid clips" if raids else "tale clips" if self.mode == model.TALES else "clips"
-            listed = any(model.in_mode(c, self.mode) for c in self.clips)
+            what = {model.SESSIONS: "full sessions", model.RAIDS: "raid clips", model.TALES: "tale clips",
+                    model.DUNGEONS: "dungeons", model.DEATHS: "deaths"}.get(self.mode, "clips")
+            listed = any(self.listed(c) for c in self.clips)
             self.title.setText(f"No {what} yet" if not listed else f"No {what} match")
             self.result_chip.setText("")
             self.result_chip.setStyleSheet("")
@@ -1757,6 +1911,9 @@ class ClipBrowser(theme.Themed, QWidget):
         self.result_chip.setVisible(bool(clip.result_text))
         self.result_chip.setStyleSheet(chip_style(clip.status))
         facts = [time.strftime("%a %Y-%m-%d %H:%M", time.localtime(clip.started))]
+        wild = clip.game == wildstar.NAME
+        if wild and clip.dungeon != wildstar.NAME and self.game_view == config.WOW:
+            facts.insert(0, clip.game)
         if clip.is_moment:
             facts.append(f"clip {clip.length}")
         elif clip.is_raid:
@@ -1773,8 +1930,9 @@ class ClipBrowser(theme.Themed, QWidget):
             facts.append(f"recorded {clip.length}")
         if clip.bosses_killed is not None and not clip.is_raid and not clip.highlight:
             bosses = {e["name"] for e in d.get("encounters", [])}
-            facts.append(f"{clip.bosses_killed}/{len(bosses)} bosses killed" if bosses
-                         else "no bosses")
+            kind = "tough foes" if wild else "bosses"
+            facts.append(f"{clip.bosses_killed}/{len(bosses)} {kind} killed" if bosses
+                         else f"no {kind}")
         if clip.deaths is not None:
             facts.append(f"{clip.deaths} death{'s' if clip.deaths != 1 else ''}")
         if d.get("lusts"):
@@ -1810,7 +1968,10 @@ class ClipBrowser(theme.Themed, QWidget):
                 item.setExpanded(True)   # a session's runs are open
         if not rows:
             self.events.addTopLevelItem(QTreeWidgetItem(["", (
-                "Not cut into clips yet: its runs show here once it is." if clip.result == "uncut"
+                f"Not cut into clips yet: its {'fights' if wild else 'runs'} show here once it is."
+                if clip.result == "uncut"
+                else "No fights in this session." if clip.is_session and wild
+                else "No details for this clip." if wild
                 else "No dungeon runs in this session." if clip.is_session
                 else "No boss, death or lust details for this clip (cut by an older version, "
                      "or advanced combat logging off)."), ""]))
@@ -2726,10 +2887,11 @@ class ClipBrowser(theme.Themed, QWidget):
 class ClipCard(QStyledItemDelegate):
     """A clip as a card: its picture, the dungeon and level, the result, and what happened."""
 
-    def __init__(self, thumbnail, parent, flashing=lambda _path: False):
+    def __init__(self, thumbnail, parent, flashing=lambda _path: False, name_game=lambda: True):
         super().__init__(parent)
         self.thumbnail = thumbnail   # ClipBrowser.thumbnail
         self.flashing = flashing     # ClipBrowser.flashing
+        self.name_game = name_game   # whether "WildStar" is said on its cards
 
     def sizeHint(self, option, index) -> QSize:
         return QSize(0, CARD_HEIGHT)   # as wide as the list
@@ -2768,11 +2930,18 @@ class ClipCard(QStyledItemDelegate):
         else:
             p.fillRect(pic, pal.mid())
         p.setClipping(False)
-        if clip.level or clip.pull:   # "+12", or a pull's "#3", on the picture's corner
+        line = theme.ink()
+        if line:
+            p.setPen(theme.outline(3))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(pic, 5, 5)
+        # "+12", a pull's "#3", or the game when it isn't WoW, on the picture's corner
+        if clip.level or clip.pull or (clip.game == wildstar.NAME and self.name_game()):
             font = QFont(option.font)
             font.setBold(True)
             p.setFont(font)
-            label = f"#{clip.pull}" if clip.pull else f"+{clip.level}"
+            label = (f"#{clip.pull}" if clip.pull else f"+{clip.level}" if clip.level
+                     else clip.game)
             w = p.fontMetrics().horizontalAdvance(label) + 10
             badge = QRectF(pic.left() + 4, pic.top() + 4, w, p.fontMetrics().height() + 2)
             p.setPen(Qt.NoPen)
@@ -2809,8 +2978,11 @@ class ClipCard(QStyledItemDelegate):
         if clip.result_text:
             p.setPen(QPen(text if lit else result_color(clip.status), 1))
             p.setBrush(Qt.NoBrush)
+            if line:   # a solid badge
+                p.setPen(theme.outline())
+                p.setBrush(result_color(clip.status))
             p.drawRoundedRect(chip.adjusted(0.5, 0.5, -0.5, -0.5), chip.height() / 2, chip.height() / 2)
-            p.setPen(text)
+            p.setPen(line or text)
             p.drawText(chip, Qt.AlignCenter, clip.result_text)
         p.setPen(text)
         p.drawText(QRectF(chip.right() + 10, y, width, chip.height()), Qt.AlignLeft | Qt.AlignVCenter,
@@ -2838,7 +3010,8 @@ class ClipCard(QStyledItemDelegate):
         cx = x + fm.horizontalAdvance(when) + 14
         lusts = len(clip.details.get("lusts") or [])
         # Counts only where they're known: not for clips without details, or recordings not cut yet.
-        for kind, n in (("death", clip.deaths), ("lust", lusts if clip.deaths is not None else None)):
+        for kind, n in (("death", clip.deaths), ("lust", lusts if clip.deaths is not None
+                                                 and clip.game != wildstar.NAME else None)):
             if n is None:
                 continue
             icon = event_icon(kind)
@@ -2916,7 +3089,7 @@ class Poster(QWidget):
 
     def paintEvent(self, event):
         p = QPainter(self)
-        p.fillRect(self.rect(), Qt.black)
+        theme.paint_poster(p, QRectF(self.rect()))
         side = min(self.width(), self.height()) // 4
         if side > 0 and not self.icon.isNull():
             self.icon.paint(p, (self.width() - side) // 2, (self.height() - side) // 2, side, side)
@@ -2991,7 +3164,10 @@ def result_color(result: str) -> QColor:
 def chip_style(result: str) -> str:
     """The result as a chip: text in the text colour, outlined in the result's status colour
     (completed: good; abandoned: warning; no key: neutral)."""
-    edge = result_color(result)
+    edge, line = result_color(result), theme.ink()
+    if line:   # a solid badge
+        return (f"QLabel {{ background: {edge.name()}; border: 2px solid {line.name()};"
+                f" border-radius: 9px; padding: 0 8px; color: {line.name()}; font-weight: 600; }}")
     return (f"QLabel {{ border: 1px solid {edge.name()}; border-radius: 9px; padding: 1px 9px;"
             f" color: palette(window-text); }}")
 

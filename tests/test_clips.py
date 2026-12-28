@@ -207,6 +207,19 @@ def test_cleanup_skips_kept_clips_and_takes_sidecars(tmp_path):
         "expired highlight 1m00s-2m00s 0m10s.png", "kept 12m34s.png"]
 
 
+def test_a_recordings_days_count_from_when_it_was_cut(tmp_path):
+    cfg = make_cfg(tmp_path, session_retention_days=3)
+    cfg.sessions_dir.mkdir()
+    waited = cfg.sessions_dir / "waited.mkv"
+    waited.write_bytes(b"x")
+    os.utime(waited, (1_000_000_000, 1_000_000_000))
+    clips._move_done(cfg, waited, {"length": 60.0})
+    done = cfg.processed_dir / "waited.mkv"
+    assert cleanup(cfg) == 0 and done.stat().st_mtime == 1_000_000_000
+    clips.write_sidecar(done, {"processed_at": 1_000_000_100})
+    assert cleanup(cfg) == 1 and not done.exists()
+
+
 def test_cleanup_never_deletes_recordings_not_cut_yet(tmp_path):
     cfg = make_cfg(tmp_path, session_retention_days=3)
     cfg.sessions_dir.mkdir()
@@ -759,3 +772,24 @@ def test_notes_in_a_run_go_on_its_clips_timeline(tmp_path):
         {"kind": "mark", "what": "Saved moment", "at": 100.0}]
     assert not any("marks" in read_sidecar(cfg.clips_dir / n)
                    for n in ("other.mp4", "moment.mp4", "later.mp4"))
+
+
+def test_a_recording_stays_until_its_details_are_written(tmp_path, monkeypatch):
+    """Moved without them, an old one would look overdue to cleanup() and be deleted."""
+    cfg = make_cfg(tmp_path, session_retention_days=3)
+    cfg.sessions_dir.mkdir(parents=True, exist_ok=True)
+    rec = cfg.sessions_dir / "2026-01-01_10-00-00.mkv"
+    rec.write_bytes(b"x")
+    os.utime(rec, (1_000_000_000, 1_000_000_000))
+
+    def full(*_):
+        raise OSError(28, "No space left on device")
+    with monkeypatch.context() as m:
+        m.setattr(clips, "write_sidecar", full)
+        with pytest.raises(OSError):
+            clips._move_done(cfg, rec, {"runs": []})
+    clips.cleanup(cfg)
+    assert rec.exists()
+    clips._move_done(cfg, rec, {"runs": []})
+    clips.cleanup(cfg)
+    assert (cfg.processed_dir / rec.name).exists() and not rec.exists()

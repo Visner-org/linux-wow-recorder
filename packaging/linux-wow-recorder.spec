@@ -34,7 +34,7 @@ Requires:       systemd
 %description
 Watches for World of Warcraft, records the whole session with gpu-screen-recorder, and afterwards
 cuts one clip per Mythic+ run from the combat log. A tray icon shows when it's recording; the
-window lists the clips with their bosses, deaths and lusts.
+window lists the clips with their bosses, deaths and lusts. It can record WildStar too.
 
 %prep
 cp %{SOURCE2} .
@@ -67,6 +67,19 @@ if [ "$1" -eq 0 ]; then
 fi
 
 %changelog
+* Sun Dec 27 2026 Linux WoW Recorder - 2.0.1-1
+- Setup asks which game you play: WoW, WildStar or both. Change it at the top of Settings
+- WildStar only: no WoW settings or views, and the Cosmic Toon theme until you pick one
+- WildStar's clips have their own views: Fights, Deaths and Dungeons
+- One clip for a whole WildStar dungeon, with deaths and tough foes marked. Not tried in a real one yet
+- Dungeon missing or wrong? Tell us: makes a file for you to read, then share
+
+* Sun Dec 27 2026 Linux WoW Recorder - 2.0.0-1
+- Records WildStar too, with a clip of each fight: turn it on in Settings > WildStar
+- A new theme: Cosmic Toon
+- The clips window can show one game's moments and full sessions
+- Messages no longer name the player you dueled
+
 * Tue Dec 22 2026 Linux WoW Recorder - 1.3.22-1
 - Fixes a rare freeze when pausing a clip
 

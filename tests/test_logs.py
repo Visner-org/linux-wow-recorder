@@ -170,3 +170,35 @@ def test_ip_addresses_go_but_version_numbers_stay():
 def test_log_lines_are_told_from_printed_ones():
     assert logs.is_log_line("2026-10-20 12:00:00 [INFO] Cutting a.mp4")
     assert not logs.is_log_line("a.mkv: 2 clip(s)")
+
+
+def test_names_in_clip_names_go(logdir, tmp_path):
+    zone = "Cutting 2026-12-27 19-03-12 Killed Yeti - Somebody's Plot (part from 18-00-00).mp4"
+    duel = ("Cutting /x/2026-12-27 19-03-12 Duel won against Rival-Kel'Thuzad + Duel lost to Émile"
+            " - Elwynn Forest.mp4.part: failed")
+    assert logs.clean(zone) == "Cutting 2026-12-27 19-03-12 Killed Yeti.mp4"
+    assert logs.clean(duel) == ("Cutting /x/2026-12-27 19-03-12 Duel won against <player> + "
+                                "Duel lost to <player>.mp4.part: failed")
+    assert logs.clean("Duel won against Rival.mp4") == "Duel won against <player>.mp4"
+    for kept in ("Cutting 2026-12-27 19-03 Ara-Kara, City of Echoes +11 Completed (31m02s).mp4",
+                 "Recording to ~/out/sessions/2026-12-27_19-03-12.mkv - ok"):
+        assert logs.clean(kept) == kept
+    # A line an older version wrote, in a report made now
+    logs.LOG_DIR.mkdir(parents=True)
+    (logs.LOG_DIR / "recorder.log").write_text(f"2026-12-27 19:03:12 [INFO] {duel}\n{zone}\n")
+    text = logs.write_report(tmp_path / "r", tmp_path / "none.toml").read_text()
+    assert "<player>" in text
+    assert not any(name in text for name in ("Rival", "Thuzad", "Émile", "Somebody"))
+
+
+def test_a_report_leaves_out_what_the_after_clips_command_printed(logdir, tmp_path):
+    logdir.mkdir(parents=True)
+    at = "2026-12-27 19:03:12 [INFO]"
+    (logdir / "recorder.log").write_text(
+        f"{at} Before\n{at} Running the after_clips hook: /srv/my scripts/up.sh (2 clip(s))\n"
+        f"{at} Hook output:\nsent to files.example.net\n\ntoken=abc123\n" + "    more\n" * 500
+        + f"{at} After\n")
+    text = logs.write_report(tmp_path / "r", tmp_path / "none.toml").read_text()
+    for private in ("files.example.net", "abc123", "more", "up.sh", "my scripts"):
+        assert private not in text, private
+    assert "Before" in text and "After" in text and "Running the after_clips hook (2 clip(s))" in text

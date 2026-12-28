@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from linux_wow_recorder import cli, config, notify, service, state, uninstall
+from linux_wow_recorder import addon, cli, config, notify, service, state, uninstall, wildstar
 from linux_wow_recorder.clips import read_sidecar
 
 
@@ -263,6 +263,7 @@ def test_setup_asks_and_saves(run, tmp_path, monkeypatch):
     logs, out_dir = tmp_path / "Logs", tmp_path / "new" / "out"
     logs.mkdir()
     code, out = run("setup", answers=[
+        "", "4", "1",                            # a game is needed; not one of them; WoW
         "", str(tmp_path / "nope"), str(logs),   # a folder is needed; not there; the real one
         str(out_dir), "y",                       # the output folder, made when asked
         "DP-1", "2", "y",                        # capture, all desktop sound, the microphone
@@ -275,6 +276,7 @@ def test_setup_asks_and_saves(run, tmp_path, monkeypatch):
     assert "A folder is needed." in out and "doesn't exist." in out
     assert "A webhook URL starts with https://." in out and "Not started." in out
     saved = config.load()
+    assert saved.wow and not saved.wildstar and "WoW runs" in out
     assert (saved.combat_log_dir, saved.output_dir, saved.capture) == (logs, out_dir, "DP-1")
     assert saved.audio == ["default_output", "default_input"]
     assert saved.webhook_urls == ["https://chat.example/api/webhooks/1/x"]
@@ -286,9 +288,36 @@ def test_setup_keeps_what_is_there_on_enter_and_can_start_the_service(run, cfg, 
     started = []
     monkeypatch.setattr(service, "install", lambda *a, **k: started.append(1))
     before = config.load_raw()
-    code, out = run("setup", answers=["", "", "", "", "", "", "", "n", "y"])
+    code, out = run("setup", answers=["", "", "", "", "", "", "", "", "n", "y"])
     assert code == 0 and started == [1] and "Installed and started" in out
     assert config.load_raw() == before
+
+
+def test_setup_for_wildstar_alone(run, tmp_path, monkeypatch):
+    config.CONFIG_FILE.unlink(missing_ok=True)
+    monkeypatch.setattr(cli, "find_recorder_command", lambda: "sh")
+    data_dir, out_dir = tmp_path / "NCSOFT" / "WildStar", tmp_path / "out"
+    (data_dir / "AddonSaveData").mkdir(parents=True)
+    out_dir.mkdir()
+    code, out = run("setup", answers=[
+        "2", str(tmp_path), str(data_dir), "",   # WildStar; not its folder; its folder; the add-on
+        str(out_dir), "screen", "", "", "", "n", "n", "n"])
+    saved = config.load()
+    assert code == 0 and saved.wildstar_only and saved.wildstar_dir == data_dir
+    assert wildstar.addon_status(data_dir) == addon.INSTALLED
+    assert "ombat log" not in out and "WildStar runs" in out and "or WildStar" not in out
+    assert config.problems(saved) == []
+
+
+def test_setup_for_both_with_wildstars_folder_later(run, tmp_path, monkeypatch):
+    config.CONFIG_FILE.unlink(missing_ok=True)
+    monkeypatch.setattr(cli, "find_recorder_command", lambda: "sh")
+    code, out = run("setup", answers=[
+        "3", str(tmp_path), "",                  # both; WoW's logs; WildStar's folder later
+        str(tmp_path), "screen", "", "", "", "n", "n", "n"])
+    saved = config.load()
+    assert code == 0 and saved.wow and saved.wildstar and saved.wildstar_dir is None
+    assert "No clips until then" in out and "WoW or WildStar runs" in out
 
 
 def test_setup_stops_when_the_terminal_closes(run, cfg):

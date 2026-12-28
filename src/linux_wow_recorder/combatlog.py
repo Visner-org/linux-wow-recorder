@@ -138,6 +138,8 @@ class Run:
     log_late: int | None = None     # a key whose combat log began after it did: by this many s
     moments: list["Moment"] = field(default_factory=list)   # a moment clip's (find_moments);
                                     # name is then what happened, label the zone
+    pad: int | None = None          # a moment clip's video either side, instead of moment_seconds
+    kind: str = ""                  # "dungeon" for a WildStar dungeon or match (wildstar.py)
 
     @property
     def is_raid(self) -> bool:
@@ -1068,6 +1070,14 @@ class Moment:
     zone: str = ""
     start: float | None = None   # when the fight began, for an elite kill or a duel
     who: str = ""                # a death's player, as logged
+    end: float | None = None     # when its fight ended, if the clip goes on until then
+
+    @property
+    def message_text(self) -> str:
+        """what, for a message: without the other player's name in a duel's."""
+        if self.kind != "duel":
+            return self.what
+        return next((s for s in ("Duel won", "Duel lost") if self.what.startswith(s)), "Duel")
 
 
 def _zones(events: Iterable[tuple[float, str, list[str]]]) -> list[tuple[float, str, int]]:
@@ -1176,26 +1186,39 @@ def find_moments(events: list[tuple[float, str, list[str]]], kinds: Iterable[str
     found += [Moment(n.kind, n.time, n.what, start=n.start if n.start < n.time else None)
               for n in notes if n.kind == MARK or n.kind in kinds]
     spans = list(runs)
-    found = sorted((m for m in found if not any(a <= m.time <= b for a, b in spans)),
-                   key=lambda m: (m.start or m.time, m.time))
+    found = [m for m in found if not any(a <= m.time <= b for a, b in spans)]
+    for m in found:
+        m.zone = _zone_at(zones, m.time)[0]
+    return group_moments(found, seconds)
+
+
+def moments_name(whats: Iterable[str]) -> str:
+    """What happened in a moment clip, in one line: "Death + Level 12"."""
+    what = list(dict.fromkeys(whats))   # three deaths in a row: "Death"
+    if len(what) > MOMENT_NAMES + 1:   # a string of kills: the name stays a file name's length
+        what = what[:MOMENT_NAMES] + [f"{len(what) - MOMENT_NAMES} more"]
+    return " + ".join(what)
+
+
+def group_moments(found: Iterable[Moment], seconds: int) -> list[Run]:
+    """A Run per moment clip with `seconds` either side; moments closer together than that share
+    one."""
+    found = sorted(found, key=lambda m: (m.start or m.time, m.time))
     groups: list[list[Moment]] = []
     group_end = 0.0
     for m in found:
-        m.zone = _zone_at(zones, m.time)[0]
         m_start = m.start or m.time
         if groups and m_start - group_end <= 2 * seconds:
             groups[-1].append(m)
-            group_end = max(group_end, m.time)
+            group_end = max(group_end, m.end or m.time)
         else:
             groups.append([m])
-            group_end = m.time
+            group_end = m.end or m.time
     moments = []
     for g in groups:
         g.sort(key=lambda m: m.time)
-        what = list(dict.fromkeys(m.what for m in g))   # three deaths in a row: "Death"
-        if len(what) > MOMENT_NAMES + 1:   # a string of kills: the name stays a file name's length
-            what = what[:MOMENT_NAMES] + [f"{len(what) - MOMENT_NAMES} more"]
-        moments.append(Run(" + ".join(what), min(m.start or m.time for m in g), g[-1].time, g[0].zone,
+        moments.append(Run(moments_name(m.what for m in g), min(m.start or m.time for m in g),
+                           max(m.end or m.time for m in g), g[0].zone,
                            deaths=[Death(m.who, m.time) for m in g if m.kind == MOMENT_DEATH],
                            result="moment", moments=g))
     return moments

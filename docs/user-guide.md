@@ -13,6 +13,7 @@ and per raid boss pull. Start WoW and play; when you close it, the clips are wai
 - [Sending clips somewhere](#sending-clips-somewhere)
 - [Disk space and cleanup](#disk-space-and-cleanup)
 - [WoW versions](#wow-versions)
+- [WildStar](#wildstar)
 - [Troubleshooting](#troubleshooting)
 - [Uninstalling](#uninstalling)
 
@@ -65,7 +66,7 @@ And in WoW:
 ### Nobara or Fedora (RPM)
 
 ```bash
-sudo dnf install ./linux-wow-recorder-1.3.10-1.fc44.noarch.rpm
+sudo dnf install ./linux-wow-recorder-2.0.1-1.fc44.noarch.rpm
 ```
 
 This brings in ffmpeg and Qt, and on Nobara gpu-screen-recorder. Open **Linux WoW Recorder**
@@ -106,7 +107,7 @@ For Ubuntu 25.10+ (26.04 tested) and Debian 13. Download the `.deb` from
 [Releases](https://github.com/Visner-org/linux-wow-recorder/releases), then:
 
 ```bash
-sudo apt install ./linux-wow-recorder_1.3.10-1_all.deb
+sudo apt install ./linux-wow-recorder_2.0.1-1_all.deb
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 flatpak install --user flathub com.dec05eba.gpu_screen_recorder
 ```
@@ -157,21 +158,26 @@ pipx works the same: `pipx install 'linux-wow-recorder[gui] @ git+https://github
 
 ## Setting it up
 
-You'll be asked for two folders:
+You'll be asked which game you play (World of Warcraft, WildStar or both), and for folders:
 
-1. **The combat log folder**: `Logs` next to WoW's `_retail_` (or `_classic_`) folder. With
+1. For WoW, **the combat log folder**: `Logs` next to WoW's `_retail_` (or `_classic_`) folder. With
    Lutris, for example:
    `~/Games/battlenet/drive_c/Program Files (x86)/World of Warcraft/_retail_/Logs`.
 2. **An output folder** for recordings and clips, on a drive with room (a few GB per hour).
 
+WildStar's folder is found by itself; see [WildStar](#wildstar). You can change the game later, at the
+top of Settings.
+
 ### Desktop app
 
-Open **Linux WoW Recorder** (or run `linux-wow-recorder-gui`). The first time, setup has three
+Open **Linux WoW Recorder** (or run `linux-wow-recorder-gui`). The first time, setup has four
 steps:
 
-1. **Folders.** A line under each says what it found: the newest log, or the free space.
-2. **What to record**: capture, frame rate, quality and sound.
-3. **Try it**: **Save and record a 5-second test**, then watch `test-recording.mkv` in the
+1. **Which game do you play?** The rest of the app shows only what's about that game.
+2. **Folders.** A line under each says what it found: the newest log, or the free space. For
+   WildStar, its add-on is installed here too.
+3. **What to record**: capture, frame rate, quality and sound.
+4. **Try it**: **Save and record a 5-second test**, then watch `test-recording.mkv` in the
    output folder. **Finish** sets up the recorder; it records while the app is open.
 
 Everything else is in Settings. A ⚠ marks a page with a problem. The search box finds a
@@ -183,11 +189,11 @@ setting's page; Ctrl+S saves, Ctrl+Page Up and Ctrl+Page Down switch pages.
 linux-wow-recorder setup
 ```
 
-It asks for the folders, what to record, sound, microphone and webhooks, then offers a test
+It asks for the game, the folders, what to record, sound, microphone and webhooks, then offers a test
 recording. Everything else is in the [config file](reference.md#config-file).
 
 > **Its last question starts the recorder at every login**, as a background service (runs as
-> you, never root) that records whenever WoW runs. `linux-wow-recorder uninstall-service`
+> you, never root) that records whenever the game runs. `linux-wow-recorder uninstall-service`
 > removes it. Or answer no and run `linux-wow-recorder run` while you play (Ctrl+C stops and
 > saves).
 
@@ -414,7 +420,8 @@ tray icons. Without a tray, closing the window quits the app.
   [hide chat](#hiding-the-chat), [YouTube](#to-youtube), run `after_clips` again, and the trash
   (with its details and picture; restore from the trash to undo).
 - **Several at once**: Ctrl+click or Shift+click, then the trash or Delete.
-- **Theme**: Settings > Appearance: Vaporwave, six more colors, or your desktop's own.
+- **Theme**: Settings > Appearance: Vaporwave, six more colors, Cosmic Toon (a space cartoon), or
+  your desktop's own.
 - **Less on screen**: Settings > Clips and storage > Clips window turns off Raids, Full
   sessions, Highlight, Hide chat and YouTube.
 
@@ -573,6 +580,57 @@ The app writes only inside your output folder:
   beta". If a dungeon isn't clipped, the log says `Not a dungeon this app knows: <name>
   (difficulty N)`; please report that line.
 
+## WildStar
+
+You get a clip of each fight: what you killed, or what you fought if it got away, and your deaths.
+Fights close together share a clip. Only mobs are named, never other players.
+
+**Set it up:** pick **WildStar** or **Both** where setup asks which game you play, or at the top of
+Settings > **Game and capture**.
+
+1. It looks for WildStar's data folder. If it isn't found, start WildStar once and click **Find it**, or
+   pick the folder yourself. It ends in `AppData/Roaming/NCSOFT/WildStar`, inside WildStar's Wine
+   prefix.
+2. Click **Install add-on** for Fight Notes, or say yes when it asks. Without it there are no clips. If
+   WildStar is open, type `/reloadui` in it.
+
+Without the desktop app, `linux-wow-recorder setup` does the same.
+
+**In the clips window:** Fights, Deaths (the fights you died in), Dungeons and Full sessions. If you
+play both games, two buttons above them switch between WoW and WildStar.
+
+**Dungeons:** one clip of the whole run, with your deaths and the toughest foes marked. Adventures,
+expeditions, raids and battlegrounds get one too. Nobody has recorded one yet, so which part was the
+dungeon is worked out from what the game tells the add-on: a place the app doesn't know is marked
+"Best guess". Every fight in it has its own clip either way.
+
+**Dungeon missing or wrong?** Click **Dungeon missing or wrong? Tell us** under Dungeons, or in
+Settings > About. It makes a text file, shows you where it is and opens the project's issues page:
+read the file, then drag it there. In it are your system, the app's settings and logs, and the add-on's
+notes of that session. Taken out: your characters' names, other players' names the app recognises, your
+account, your folders and webhook links. A name can still slip through, for example one that is also a
+foe's or a place's name. Read the file before you share it. Nothing is sent by itself.
+
+Good to know:
+
+- **The clips are cut when WildStar closes.** The game saves the add-on's notes only then (and at
+  `/reloadui`), so "Cut the clips so far" doesn't work in it. If WildStar crashes, fights since the
+  last save get no clips; the full recording is still there.
+- **With both games,** they're also under WoW's Moments, marked WildStar. A button there shows one
+  game's.
+- **Chat cover** uses the same boxes as for WoW. Check that they sit over WildStar's chat, or turn
+  it off on the WildStar settings page (only there with both games).
+- **After clips** doesn't get WildStar's clips unless you tick it on that page. With only WildStar, it
+  always does.
+- **Both games open:** the one being recorded stays; if both are found at once, it's WoW.
+- **A game turned off:** its clips are kept, and its recordings not cut yet stay in `sessions/` until
+  it's on again.
+- **Cosmic Toon** is the theme for those who only play WildStar, until you pick one yourself.
+- **It's new.** Tried on one PC, with ordinary fights.
+
+The app updates the add-on by itself; `/reloadui` or restart WildStar after an update. Uninstalling
+the app removes it, and leaves the notes it saved.
+
 ## Troubleshooting
 
 Start with `linux-wow-recorder status`, then the log (Show log in the tray menu, or
@@ -580,7 +638,8 @@ Start with `linux-wow-recorder status`, then the log (Show log in the tray menu,
 tick Detailed logging in Settings > Advanced.
 
 To ask for help, make a report file (Settings > Advanced > Make a report file, or
-`linux-wow-recorder report`). Your webhook links, home folder, names and IPs are blanked out.
+`linux-wow-recorder report`). Your webhook links, home folder, names and IPs are blanked out, and what
+your After clips command printed is left out.
 Nothing is sent: read it, then share it.
 
 **WoW runs but nothing is recorded.** Check the service is running (`status`; an empty ring in

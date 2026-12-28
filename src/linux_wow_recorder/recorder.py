@@ -13,6 +13,7 @@ import shlex
 import signal
 import subprocess
 import time
+from collections.abc import Iterable
 from pathlib import Path
 
 from . import cover, detect, logs
@@ -37,6 +38,9 @@ RESTORE_TOKENS = (
     / "gpu-screen-recorder" / "restore_token",
     Path("~/.var/app/com.dec05eba.gpu_screen_recorder/config/gpu-screen-recorder/restore_token").expanduser(),
 )
+# Where WildStar's pick is remembered, apart from WoW's. The recorder's Flatpak can write only in
+# its own folder.
+WILDSTAR_PICKS = (STATE_DIR / "wildstar-pick", RESTORE_TOKENS[1].with_name("wildstar-pick"))
 # The recorder of the current session, so a run that crashed can find and stop it.
 STATE_FILE = STATE_DIR / "recorder.json"
 # WoW's sound when the running .exe isn't known (the 5-second test): every known name.
@@ -83,10 +87,15 @@ def _signal_group(pid: int, sig: int):
         pass
 
 
-def forget_pick():
+def wildstar_pick(command: Iterable[str]) -> Path:
+    """The one of WILDSTAR_PICKS that the recorder run by command can write."""
+    return WILDSTAR_PICKS[any(Path(part).name == "flatpak" for part in command)]
+
+
+def forget_pick(tokens: Iterable[Path] | None = None):
     """Forgets the window (or screen) picked in the screen-share dialog, so the next start
-    asks again."""
-    for token in RESTORE_TOKENS:
+    asks again: both games', or only the ones kept in tokens."""
+    for token in (*RESTORE_TOKENS, *WILDSTAR_PICKS) if tokens is None else tokens:
         with contextlib.suppress(OSError):
             token.unlink(missing_ok=True)
 
@@ -100,10 +109,13 @@ class Recorder:
         self.game_exe: str | None = None   # WoW's .exe, for recording only its sound
         self.output_log: Path | None = None  # gpu-screen-recorder's output, logs/sessions/
         self._log_read = 0   # how much of output_log capture_lost() has read
+        self.token: Path | None = None   # where this game's screen-share pick is remembered,
+                                         # if not where WoW's is
         self.capture: str | None = None   # this session's capture instead of cfg.capture
         self._streaming = False   # waiting_for_pick() has seen the stream start
         self.covering = False     # this recording has the chat covered
         self.no_cover = False     # the cover made the recorder fail: record without it
+        self.cover_off = False    # the cover isn't wanted for this session's game
 
     @property
     def capture_mode(self) -> str:
@@ -113,7 +125,7 @@ class Recorder:
     @property
     def uncovered(self) -> bool:
         """True if the chat was to be covered but this recording can't."""
-        return self.cfg.cover and self.is_running() and not self.covering
+        return self.cfg.cover and not self.cover_off and self.is_running() and not self.covering
 
     def cover_failed(self) -> bool:
         """True if the recorder crashed in a way the cover can cause (its drawing code gave up)."""
@@ -133,6 +145,8 @@ class Recorder:
         if self.capture_mode == "portal":
             # Remembers the screen-share permission, so it's asked only the first time.
             cmd += ["-restore-portal-session", "yes"]
+            if self.token:
+                cmd += ["-portal-session-token-filepath", str(self.token)]
         if extra:
             cmd += extra
             if self.capture_mode != "portal" and "-cursor" not in cfg.extra_args and cover.nvidia():
@@ -145,8 +159,11 @@ class Recorder:
         """Starts recording to output, with the chat covered if it's to be; without if the
         recorder can't do that. True if the recorder is still running 3 s later; with portal
         capture it may still be waiting for a pick then (waiting_for_pick)."""
+        if self.token:
+            with contextlib.suppress(OSError):
+                self.token.parent.mkdir(parents=True, exist_ok=True)
         prepared = None
-        if self.cfg.cover and not self.no_cover:
+        if self.cfg.cover and not self.no_cover and not self.cover_off:
             STATE_DIR.mkdir(parents=True, exist_ok=True)
             try:
                 prepared = cover.prepare(self.cfg)
@@ -225,7 +242,7 @@ class Recorder:
             return False
 
     def forget_pick(self):
-        forget_pick()
+        forget_pick((self.token, *WILDSTAR_PICKS) if self.token else RESTORE_TOKENS)
 
     def is_running(self) -> bool:
         if self.proc is not None:

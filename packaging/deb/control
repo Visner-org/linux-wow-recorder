@@ -11,7 +11,8 @@ Homepage: https://github.com/Visner-org/linux-wow-recorder
 Description: Records World of Warcraft sessions and cuts one clip per dungeon run
  Watches for World of Warcraft, records the whole session with gpu-screen-recorder, and
  afterwards cuts one clip per Mythic+ run from the combat log. A tray icon shows when it's
- recording; the window lists the clips with their bosses, deaths and lusts.
+ recording; the window lists the clips with their bosses, deaths and lusts. It can record
+ WildStar too.
  .
  gpu-screen-recorder isn't in Ubuntu's or Debian's repositories. Install its Flatpak:
  flatpak install flathub com.dec05eba.gpu_screen_recorder

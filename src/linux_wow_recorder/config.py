@@ -20,19 +20,46 @@ MAX_WEBHOOKS = 25
 
 # Webhook message events: key -> (on by default, description shown in setup and in the config file).
 NOTIFY_EVENTS = {
-    "session_started":  (False, "WoW started and recording began"),
+    "session_started":  (False, "The game started and recording began"),
     "combat_log_started": (False, "WoW started writing a combat log"),
-    "session_ended":    (False, "WoW closed and the recording was saved"),
+    "session_ended":    (False, "The game closed and the recording was saved"),
     "clips_ready":      (True,  "Clips are ready after a session"),
-    "no_runs":          (False, "A session ended with no dungeon runs or raid pulls in it"),
-    "no_combat_log":    (True,  "No combat log covers a session (combat logging off?)"),
-    "combat_log_off":   (True,  "WoW has been running a while and no combat log is being written"),
+    "no_runs":          (False, "A session ended with nothing to clip in it"),
+    "no_combat_log":    (True,  "No combat log (or add-on notes) covers a session"),
+    "combat_log_off":   (True,  "No combat log is being written while you play (or the add-on is missing)"),
     "recording_failed": (True,  "The recorder didn't start, or stopped mid-session"),
     "low_disk_space":   (True,  "Free space in the output folder is low"),
     "clip_failed":      (True,  "A clip couldn't be cut"),
     "hook_failed":      (True,  "The after_clips command failed"),
     "cleanup":          (False, "Old recordings were deleted"),
 }
+
+# What those that are about WoW's combat log say to someone who only plays WildStar (None: nothing).
+WILDSTAR_EVENTS = {"combat_log_started": None, "no_combat_log": "No add-on notes cover a session",
+                   "combat_log_off": "The add-on is missing while you play"}
+
+# The games the app records, as setup and Settings ask it: what's turned on in [wow] and [wildstar].
+WOW, WILDSTAR, BOTH = "wow", "wildstar", "both"
+GAMES = {WOW: "World of Warcraft", WILDSTAR: "WildStar", BOTH: "Both"}
+
+
+def event_label(key: str, wow: bool = True) -> str | None:
+    """What a message event is called; None for one that never comes without WoW."""
+    label = NOTIFY_EVENTS[key][1]
+    return label if wow else WILDSTAR_EVENTS.get(key, label)
+
+
+def game_choice(data: dict) -> str:
+    """Which of GAMES a config (shaped like DEFAULTS) records; "" for none (edited by hand)."""
+    wow, wild = data["wow"]["enabled"], data["wildstar"]["enabled"]
+    return BOTH if wow and wild else WOW if wow else WILDSTAR if wild else ""
+
+
+def choose_games(data: dict, choice: str):
+    """Turns on the games of a GAMES choice in data, and the other off."""
+    data["wow"]["enabled"] = choice in (WOW, BOTH)
+    data["wildstar"]["enabled"] = choice in (WILDSTAR, BOTH)
+
 
 # [clips] raids: which raid boss pulls get a clip.
 RAID_CHOICES = {"all": "Every pull, kills and wipes", "kills": "Kills only", "off": "None"}
@@ -66,8 +93,8 @@ CLIPS_WINDOW = {
 WOW_SOUND = "wow"
 # What game sound to record, as the settings offer it.
 GAME_SOUND = {
-    "wow": "Only WoW's sound",
-    "desktop": "All desktop sound (WoW, Discord, music...)",
+    "wow": "Only the game's sound",
+    "desktop": "All desktop sound (the game, Discord, music...)",
     "none": "No sound",
 }
 
@@ -125,6 +152,10 @@ DEFAULTS = {
     "clips_window": {key: True for key in CLIPS_WINDOW},
     # Off until chosen: setup asks (the settings window's first run, or `setup`).
     "updates": {"check": False},
+    # On, so a config from before 2.0.1, which has no [wow], works as it did.
+    "wow": {"enabled": True},
+    # Off, so nothing changes for those who only play WoW.
+    "wildstar": {"enabled": False, "data_dir": "", "cover_chat": True, "after_clips": False},
     "daemon": {"poll_interval": 5},
     "logging": {"detailed": False},
 }
@@ -170,8 +201,22 @@ class Config:
     cover: bool = False           # cover_boxes are drawn over the recording (cover/)
     cover_boxes: list[str] = field(default_factory=list)   # "x,y,w,h", fractions of the picture
     cover_picture: str = ""       # drawn in the boxes instead of black
+    wow: bool = True              # WoW is recorded
+    wildstar: bool = False        # WildStar is recorded
+    wildstar_dir: Path | None = None   # its data folder: …/AppData/Roaming/NCSOFT/WildStar
+    wildstar_cover: bool = True   # cover (above) goes for WildStar too
+    wildstar_after_clips: bool = False   # after_clips gets WildStar's clips too
     # What the clips window shows (CLIPS_WINDOW keys); only the desktop app reads it.
     clips_window: dict[str, bool] = field(default_factory=lambda: {k: True for k in CLIPS_WINDOW})
+
+    @property
+    def wildstar_only(self) -> bool:
+        return self.wildstar and not self.wow
+
+    @property
+    def games(self) -> str:
+        """The games recorded, for a sentence: "WoW", "WildStar" or "WoW and WildStar"."""
+        return " and ".join(name for name, on in (("WoW", self.wow), ("WildStar", self.wildstar)) if on)
 
     # Everything the app writes is in these three folders, never loose in output_dir, so the
     # retention cleanup can't touch anything else the user keeps there.
@@ -302,6 +347,11 @@ def from_dict(data: dict) -> Config:
             key_max_time_left=_minutes(c["key_max_time_left"], "key_max_time_left"),
             moments=_moments(c["moments"]),
             moment_seconds=_at_least(int(c["moment_seconds"]), 5, "moment_seconds"),
+            wow=bool(data["wow"]["enabled"]),
+            wildstar=bool(data["wildstar"]["enabled"]),
+            wildstar_dir=_path(str(data["wildstar"]["data_dir"]).strip()),
+            wildstar_cover=bool(data["wildstar"]["cover_chat"]),
+            wildstar_after_clips=bool(data["wildstar"]["after_clips"]),
             clips_window={k: bool(v) for k, v in data["clips_window"].items()},
         )
     # AttributeError: a list for a string; OverflowError: inf for a whole number
@@ -371,7 +421,9 @@ def load(path: Path = CONFIG_FILE) -> Config:
 def problems(cfg: Config) -> list[str]:
     """What stops the app from working with this config; empty when it's fine."""
     found = []
-    for name in ("combat_log_dir", "output_dir"):
+    if not cfg.wow and not cfg.wildstar:
+        found.append("no game is turned on ([wow] or [wildstar] enabled)")
+    for name in (*(("combat_log_dir",) if cfg.wow else ()), "output_dir"):
         value = getattr(cfg, name)
         if value is None:
             found.append(f"{name} isn't set")
@@ -406,6 +458,7 @@ def _webhook_list(urls: list[str]) -> str:
 def render(data: dict) -> str:
     """The config file for data (a dict shaped like DEFAULTS), with comments."""
     p, r, c, s, d = (data[k] for k in ("paths", "recorder", "clips", "storage", "discord"))
+    w = data["wildstar"]
     width = max(len(k) for k in NOTIFY_EVENTS)
     clips_window = "\n".join(f"{k} = {_toml(bool(data['clips_window'].get(k, True)))}  # {label}"
                               for k, label in CLIPS_WINDOW.items())
@@ -416,7 +469,7 @@ def render(data: dict) -> str:
 # restart the service afterwards (systemctl --user restart {APP_NAME}).
 
 [paths]
-# WoW's combat log folder, e.g. ".../World of Warcraft/_retail_/Logs"
+# WoW's combat log folder, e.g. ".../World of Warcraft/_retail_/Logs". Not needed without WoW
 combat_log_dir = {_toml(p["combat_log_dir"])}
 # Recordings and clips go here, in the subfolders sessions/, processed/ and clips/
 output_dir = {_toml(p["output_dir"])}
@@ -435,7 +488,7 @@ monitor = {_toml(r["monitor"])}
 fps = {_toml(r["fps"])}
 # "medium", "high", "very_high" or "ultra"; empty = gpu-screen-recorder's default
 quality = {_toml(r["quality"])}
-# One audio track per entry: "wow" is WoW's own sound, "default_output" all desktop sound,
+# One audio track per entry: "wow" is the game's own sound (WildStar's too), "default_output" all desktop sound,
 # "default_input" the microphone; "wow|default_input" mixes two into one track. [] = no audio.
 # Anything else is passed to gpu-screen-recorder's -a as it is (e.g. "app:discord").
 audio = {_toml(r["audio"])}
@@ -510,8 +563,23 @@ after_clips = {_toml(data["hooks"]["after_clips"])}
 # up to you). It sends nothing about you; GitHub sees your IP address.
 check = {_toml(bool(data["updates"]["check"]))}
 
+[wow]
+# Record World of Warcraft. false for those who only play WildStar
+enabled = {_toml(bool(data["wow"]["enabled"]))}
+
+[wildstar]
+# Record WildStar, with a clip of each fight and dungeon, cut when it closes. Needs the Fight Notes
+# add-on: `{APP_NAME} install-addon --wildstar`
+enabled = {_toml(bool(w["enabled"]))}
+# WildStar's data folder, in its Wine prefix: ".../AppData/Roaming/NCSOFT/WildStar"
+data_dir = {_toml(w["data_dir"])}
+# With both games: cover the chat (cover, above) in WildStar too. The boxes are the same ones
+cover_chat = {_toml(bool(w["cover_chat"]))}
+# With both games: give WildStar's clips to the after_clips command too
+after_clips = {_toml(bool(w["after_clips"]))}
+
 [daemon]
-# Seconds between checks for WoW
+# Seconds between checks for the game
 poll_interval = {_toml(data["daemon"]["poll_interval"])}
 
 [logging]

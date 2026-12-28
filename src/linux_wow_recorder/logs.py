@@ -6,7 +6,7 @@ Rules (see docs/development.md, "Logging"):
 - No uploading and no crash reporting. `write_report` makes a plain text file in a folder the user
   picks; sharing it is up to them.
 - Lines are cleaned before they're written: webhook URLs, the home folder, the computer's name,
-  the user name and IP addresses are replaced. gpu-screen-recorder's own output (sessions/) is
+  the user name, IP addresses and the names of players dueled are replaced. gpu-screen-recorder's own output (sessions/) is
   saved as it is and cleaned when it goes into a report.
 - Size is capped: each log rotates at 1 MB (4 old copies), 10 session logs are kept, and files
   untouched for 30 days are deleted.
@@ -48,7 +48,14 @@ _IPV4 = re.compile(r"(?<![\w.-])(?!127\.0\.0\.1\b)(?:(?:25[0-5]|2[0-4]\d|1?\d?\d
 # A four-part version (a local build, 1.2.5.1) looks like an address: kept after the words the
 # app's own version follows ("Version 1.2.5.1 was installed", "Linux WoW Recorder 1.2.5.1 on").
 _VERSION_BEFORE = re.compile(r"(?:version|recorder|app) $", re.IGNORECASE)
+# Other players' names in a clip's name: the one dueled, and the zone (after " - "; a WildStar
+# housing plot's can have one). Only a moment clip's name has seconds in its time.
+_DUEL = re.compile(r"\b(Duel (?:won against|lost to)) [^\s.,:;\"]+")
+_CLIP_ZONE = re.compile(r"(\d{4}-\d\d-\d\d \d\d-\d\d-\d\d [^\n/]+?) - [^\n/]*?(?=\.(?:mp4|json|jpg|png)\b)")
 _LOG_LINE = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \[[A-Z]+\] ")   # FORMAT's
+# The after_clips command in the service's log (Daemon.run_hook).
+_HOOK_OUTPUT = re.compile(r"\] Hook output:")
+_HOOK_PATH = re.compile(r"(Running the after_clips hook):.*(?= \(\d+ clip)")
 _crash_file = None   # kept open for faulthandler
 
 
@@ -76,14 +83,15 @@ _IDENTITY = _identity()
 
 
 def clean(text: str, webhooks: list[str] = ()) -> str:
-    """text with webhook URLs, the home folder, the computer's name, the user name and IP
-    addresses replaced."""
+    """text with webhook URLs, the home folder, the computer's name, the user name, IP
+    addresses and the names of players dueled replaced, and without moment clips' zones."""
     for i, url in enumerate(webhooks, 1):
         if url:
             text = text.replace(url, f"webhook {i} (...{url.rstrip('/')[-4:]})")
     text = _WEBHOOK.sub("<webhook URL>", text)
     for pattern, label in _IDENTITY:
         text = pattern.sub(label, text)
+    text = _CLIP_ZONE.sub(r"\1", _DUEL.sub(r"\1 <player>", text))
     return _IPV4.sub(_ip, text)
 
 
@@ -178,11 +186,27 @@ def is_log_line(line: str) -> bool:
     return bool(_LOG_LINE.match(line))
 
 
-def tail(path: Path, lines: int) -> str:
+def _without_hook(text: str) -> str:
+    """A log without what the after_clips command printed, or its path (older versions wrote it):
+    they can name servers and have passwords in them."""
+    kept, inside = [], False
+    for line in text.splitlines():
+        if is_log_line(line):
+            inside = _HOOK_OUTPUT.search(line) is not None
+            line = _HOOK_PATH.sub(r"\1", line)
+        if not inside:
+            kept.append(line)
+    return "\n".join(kept)
+
+
+def tail(path: Path, lines: int, report: bool = False) -> str:
+    """The end of a file. report: without the after_clips command's part in it."""
     try:
         text = path.read_text(errors="replace")
     except OSError:
         return ""
+    if report:
+        text = _without_hook(text)
     return "\n".join(text.splitlines()[-lines:])
 
 
@@ -248,12 +272,15 @@ def _config_text(path: Path, webhooks: list[str]) -> str:
         text = path.read_text(errors="replace")
     except OSError:
         return "(no config file)"
-    out = []
+    out, section = [], ""
     for line in text.splitlines():
+        if line.startswith("["):
+            section = line.strip()
         key = line.split("=", 1)[0].strip()
         if key == "webhook_urls":
             out.append(f"webhook_urls = <{len(webhooks)} removed>")
-        elif key == "after_clips":
+        elif key == "after_clips" and not (   # WildStar's is only on or off
+                section == "[wildstar]" and re.search(r"=\s*(true|false)\s*$", line)):
             set_ = bool(line.split("=", 1)[1].strip().strip('"'))
             out.append(f"after_clips = <{'set, removed' if set_ else 'not set'}>")
         else:
@@ -261,9 +288,46 @@ def _config_text(path: Path, webhooks: list[str]) -> str:
     return clean("\n".join(out), webhooks)
 
 
-def write_report(folder: Path, config_path: Path | None = None) -> Path:
+# What a report with WildStar's notes says is in it; the desktop app shows it before making one.
+WILDSTAR_REPORT = ("In it: your system and the app's settings, the app's logs, and the add-on's notes "
+                   "of one session: fights, foes, deaths and dungeon events.",
+                   "Taken out: your characters' names, other players' names the app recognises, your "
+                   "account, your folders and webhook links. A name can still slip through, for example "
+                   "one that is also a foe's or a place's name. Read the file before you share it.")
+
+
+def _hidden(cfg) -> list[tuple[str, str]]:
+    """The folders in the config, which a report with WildStar's notes doesn't show."""
+    folders = [(cfg.wildstar_dir, "<WildStar's folder>"), (cfg.combat_log_dir, "<WoW's folder>"),
+               (cfg.output_dir, "<output folder>"), (cfg.cover_picture, "<picture>"),
+               *((f, "<folder>") for f in cfg.other_clip_dirs)]
+    found = [(str(f), label) for f, label in folders if f and len(str(f)) > 1]
+    # As typed too: with ~ for the home folder.
+    home = str(Path.home())
+    found += [("~" + f.removeprefix(home), label) for f, label in found if f.startswith(home + "/")]
+    # And as the logs have them, already cleaned: a Wine user's folder is often the user's name.
+    found += [(clean(f), label) for f, label in found]
+    return sorted(set(found), key=lambda pair: -len(pair[0]))   # a folder inside another first
+
+
+def _wildstar_notes(cfg, span: tuple[float, float] | None) -> tuple[list[str], set[str]]:
+    """The add-on's notes of a session (span; the last one without), and the names to take out."""
+    from . import wildstar
+    if not wildstar.is_data_dir(cfg.wildstar_dir):
+        return ["(WildStar's folder isn't set)"], set()
+    notes, all_read = wildstar.read_notes(cfg.wildstar_dir)
+    span = span or wildstar.last_played(notes)
+    lines = wildstar.report_lines(notes, *span) if span else []
+    if not all_read:
+        lines.insert(0, "(some notes couldn't be read)")
+    return lines or ["(no notes)"], wildstar.names_in(notes)
+
+
+def write_report(folder: Path, config_path: Path | None = None, wildstar: bool = False,
+                 span: tuple[float, float] | None = None) -> Path:
     """Writes linux-wow-recorder-report-<date>.txt into folder and returns its path. Nothing is
-    sent anywhere."""
+    sent anywhere. wildstar: with the Fight Notes of the WildStar session at span (its start and end;
+    None: the last one), and without the names and folders the logs and settings may have."""
     from . import config, state
     config_path = config_path or CONFIG_FILE
     try:
@@ -287,6 +351,11 @@ def write_report(folder: Path, config_path: Path | None = None) -> Path:
         "",
         "== Config ==", _config_text(config_path, webhooks),
     ]
+    names: set[str] = set()
+    if wildstar:
+        parts[4:4] = WILDSTAR_REPORT
+        notes, names = _wildstar_notes(cfg, span) if cfg else (["(no config)"], names)
+        parts += ["", "== WildStar's Fight Notes (minutes:seconds from the start) ==", *notes]
     for title, path, lines in (
         ("Service log (recorder.log)", LOG_DIR / "recorder.log", 400),
         ("Desktop app log (app.log)", LOG_DIR / "app.log", 150),
@@ -294,11 +363,17 @@ def write_report(folder: Path, config_path: Path | None = None) -> Path:
         ("Last recorder output", _latest_session(), 80),
         ("Crashes (crash.log)", CRASH_LOG, 80),
     ):
-        text = tail(path, lines) if path else ""
+        text = tail(path, lines, report=True) if path else ""
         parts += ["", f"== {title}, last {lines} lines ==", text.strip() or "(empty)"]
     folder.mkdir(parents=True, exist_ok=True)
     out = folder / f"{APP_NAME}-report-{time.strftime('%Y-%m-%d-%H%M')}.txt"
-    out.write_text(clean("\n".join(parts), webhooks) + "\n")
+    text = "\n".join(parts)
+    if wildstar and cfg:
+        for path, label in _hidden(cfg):
+            text = text.replace(path, label)
+        for name in sorted(names, key=len, reverse=True):
+            text = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", "<name>", text)
+    out.write_text(clean(text, webhooks) + "\n")
     return out
 
 

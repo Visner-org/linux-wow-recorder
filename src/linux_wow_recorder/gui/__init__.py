@@ -14,7 +14,7 @@ from .. import APP_NAME, __version__
 
 def main():
     parser = argparse.ArgumentParser(prog=f"{APP_NAME}-gui",
-                                     description="Tray icon for the WoW recorder service.")
+                                     description="Tray icon for the recorder service.")
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("--tray", action="store_true",
                         help="start in the tray without opening the window (used at login)")

@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from linux_wow_recorder import config, service, state, uninstall
+from linux_wow_recorder import config, service, state, uninstall, wildstar
 from linux_wow_recorder.config import CONFIG_DIR, STATE_DIR
 from linux_wow_recorder.gui import desktop
 
@@ -47,6 +47,25 @@ def test_uninstall_keeps_recordings_unless_asked(tmp_path, unit):
                  desktop.MENU_FILE, desktop.ICON_FILE):
         assert not gone.exists() and str(gone) in done
     assert all(f.is_dir() for f in (cfg.sessions_dir, cfg.processed_dir, cfg.clips_dir))
+
+
+def test_uninstall_takes_wildstars_addon_and_leaves_its_notes(tmp_path, unit):
+    cfg = setup_everything(tmp_path)
+    cfg.wildstar_dir = tmp_path / "WildStar"
+    (cfg.wildstar_dir / "AddonSaveData").mkdir(parents=True)
+    wildstar.install_addon(cfg.wildstar_dir)
+    assert str(cfg.wildstar_dir / "Addons" / "FightNotes") in uninstall.remove_user_files(cfg, False)
+    assert not list((cfg.wildstar_dir / "Addons").iterdir())
+    assert (cfg.wildstar_dir / "AddonSaveData").is_dir()
+
+
+def test_uninstall_finds_an_addon_whose_folder_was_never_saved(tmp_path, unit):
+    cfg = setup_everything(tmp_path)
+    folder = tmp_path / "WildStar"
+    (folder / "AddonSaveData").mkdir(parents=True)
+    wildstar.install_addon(folder)
+    assert cfg.wildstar_dir is None
+    assert str(folder / "Addons" / "FightNotes") in uninstall.remove_user_files(cfg, False)
 
 
 def test_uninstall_deletes_only_the_apps_own_recording_folders(tmp_path, unit):

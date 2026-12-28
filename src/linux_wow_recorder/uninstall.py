@@ -1,9 +1,9 @@
 """A clean uninstall: everything the app made outside its package, and the package itself where
 that doesn't need root.
 
-Removed: the systemd user service, the autostart and menu entries the app wrote, its WoW addon,
-the config folder (settings, the clip browser's choices), the state folder (logs) and the
-runtime files.
+Removed: the systemd user service, the autostart and menu entries the app wrote, its WoW and
+WildStar add-ons, the config folder (settings, the clip browser's choices), the state folder
+(logs) and the runtime files.
 Recordings and clips only when asked, and then only the app's own three subfolders of the output
 folder. Clips kept elsewhere ("Also show clips from") are never touched.
 """
@@ -15,7 +15,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import APP_NAME, addon, service, state
+from . import APP_NAME, addon, recorder, service, state, wildstar
 from .config import CONFIG_DIR, STATE_DIR, Config
 
 
@@ -101,6 +101,14 @@ def remove_user_files(cfg: Config | None, delete_recordings: bool) -> list[str]:
             done.append(str(f))
     if gone := addon.remove(cfg.combat_log_dir if cfg else None):
         done.append(str(gone))
+    # Where Settings has it, and wherever else the app put it (a folder that was never saved).
+    for folder in dict.fromkeys([cfg.wildstar_dir if cfg else None, *wildstar.installed_in()]):
+        try:
+            if gone := wildstar.remove_addon(folder):
+                done.append(str(gone))
+        except OSError as e:   # the rest still goes
+            done.append(f"(not removed: {folder}/Addons/{wildstar.ADDON}: {e.strerror})")
+    recorder.forget_pick(recorder.WILDSTAR_PICKS)
     if delete_recordings:
         for folder in recording_folders(cfg):
             shutil.rmtree(folder)

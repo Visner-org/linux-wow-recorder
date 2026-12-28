@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .. import combatlog, cooldowns, keytimers, state
+from .. import addon, combatlog, cooldowns, keytimers, state, wildstar
 
 # Icon names; tray.py draws one for each.
 IDLE, RECORDING, PROCESSING, ATTENTION, OFF = "idle", "recording", "processing", "attention", "off"
@@ -59,23 +59,25 @@ def describe(status: dict | None, service_state: str, now: float | None = None) 
 
     s = status.get("state")
     since = status.get("session_start")
-    flavor = status.get("flavor") or "WoW"
+    games = state.games(status)
+    flavor = status.get("flavor") or games[0]
+    game = flavor if flavor == wildstar.NAME else f"WoW {flavor}"
     details = []
     if s == state.RECORDING:
         view = View(RECORDING, f"Recording  {elapsed(now - since) if since else ''}".rstrip(),
                     service_running=True, recording=True)
         if since:
-            details.append(f"WoW {flavor} since {clock(since)}")
+            details.append(f"{game} since {clock(since)}")
     elif s == state.PAUSED:
         view = View(IDLE, "Paused for this session", service_running=True, paused=True)
-        details.append(f"WoW {flavor} running since {clock(since)}; the next session records"
+        details.append(f"{game} running since {clock(since)}; the next session records"
                        if since else "The next session records")
     elif s == state.NOT_RECORDING:
-        view = View(ATTENTION, f"WoW {flavor} running, NOT recording", service_running=True)
+        view = View(ATTENTION, f"{game} running, NOT recording", service_running=True)
     elif s == state.PROCESSING:
         view = View(PROCESSING, "Cutting clips...", service_running=True)
     else:
-        view = View(IDLE, "Waiting for WoW", service_running=True)
+        view = View(IDLE, f"Waiting for {' or '.join(games)}", service_running=True)
 
     view.monitor_switch = bool(status.get("monitor_switch"))
     view.can_switch = bool(since) and s in (state.RECORDING, state.NOT_RECORDING) and (
@@ -132,7 +134,7 @@ def parse_capture_options(output: str) -> list[tuple[str, str]]:
     for line in output.splitlines():
         name, _, rest = line.strip().partition("|")
         if name == "portal":
-            found.insert(0, (name, "A window or screen you pick (e.g. only WoW)"))
+            found.insert(0, (name, "A window or screen you pick (e.g. only the game)"))
         elif name and not name.startswith("/") and name not in ("screen", "focused", "window", "region"):
             size = rest.partition("|")[0]
             monitors.append(name)
@@ -220,9 +222,15 @@ _CLIP_NAME = re.compile(r"^(\d{4}-\d{2}-\d{2}) (\d{2})-(\d{2}) (.+?) (\+\d+ \w+|
 _HYPHENATED_NAME = re.compile(r"^(\d{4}-\d{2}-\d{2})-(\d{2})-(\d{2})-(.+?)-(\+\d+-\w+|\w+)-\((\d+m\d+s)\)")
 FILTERS = {"all": "All", "completed": "Completed", "abandoned": "Abandoned"}
 RAID_FILTERS = {"all": "All", "kill": "Kills", "wipe": "Wipes"}   # as many buttons as FILTERS
+GAME_FILTERS = {"all": "All", "wow": "WoW", "wildstar": "WildStar"}   # moments, full sessions
 # What the clip browser lists: a clip per dungeon run, a clip per raid boss pull, or the full
 # recordings they were cut from.
 KEYS, RAIDS, SESSIONS, MOMENTS, TALES = "keys", "raids", "sessions", "moments", "tales"
+# WildStar's own: every fight, those with a death in them, and whole dungeons.
+FIGHTS, DEATHS, DUNGEONS = "fights", "deaths", "dungeons"
+# The views of each game, in order.
+WOW_MODES = (KEYS, RAIDS, TALES, MOMENTS, SESSIONS)
+WILDSTAR_MODES = (FIGHTS, DEATHS, DUNGEONS, SESSIONS)
 
 
 @dataclass
@@ -245,6 +253,11 @@ class ClipInfo:
     @property
     def filter_key(self) -> str:
         return self.result if self.result in ("completed", "abandoned", "kill", "wipe") else "nokey"
+
+    @property
+    def game(self) -> str:
+        """"WoW" or "WildStar"."""
+        return wildstar.NAME if self.details.get("game") == wildstar.NAME else "WoW"
 
     @property
     def chat_hidden(self) -> bool:
@@ -278,6 +291,16 @@ class ClipInfo:
         """A death, level-up or elite kill's clip; its dungeon is what happened, its label the
         zone."""
         return self.details.get("kind") == "moment"
+
+    @property
+    def is_dungeon(self) -> bool:
+        """A whole WildStar dungeon or match."""
+        return self.details.get("kind") == "dungeon"
+
+    @property
+    def has_death(self) -> bool:
+        return bool(self.details.get("deaths")) or any(
+            kind == combatlog.MOMENT_DEATH for _, kind, _ in _moment_items(self.details))
 
     @property
     def raid(self) -> str:
@@ -443,11 +466,15 @@ def _read(read_sidecar, path: Path) -> dict:
 
 def in_mode(clip: ClipInfo, mode: str) -> bool:
     """Whether the clip browser lists the clip in mode: raid pulls under Raids, deaths,
-    level-ups and elite kills under Moments, Talebound visits under Talebound, dungeon runs under Keystones, highlights of full
-    sessions with the sessions."""
+    level-ups and elite kills under Moments (with everything of WildStar's), Talebound visits under
+    Talebound, dungeon runs under Keystones, highlights of full sessions with the sessions.
+    WildStar's own views list only its clips."""
     if mode == SESSIONS or clip.from_session:
         return mode == SESSIONS
-    if clip.is_moment:
+    if mode in WILDSTAR_MODES:
+        return clip.game == wildstar.NAME and (
+            clip.is_dungeon if mode == DUNGEONS else clip.is_moment and (mode == FIGHTS or clip.has_death))
+    if clip.is_moment or clip.is_dungeon:
         return mode == MOMENTS
     if clip.is_tale:
         return mode == TALES
@@ -455,10 +482,12 @@ def in_mode(clip: ClipInfo, mode: str) -> bool:
 
 
 def matches(clip: ClipInfo, filter_key: str, search: str) -> bool:
-    if filter_key != "all" and clip.filter_key != filter_key:
+    """filter_key: one of FILTERS, RAID_FILTERS or GAME_FILTERS."""
+    if filter_key != "all" and filter_key not in (clip.filter_key, clip.game.lower()):
         return False
     zone = clip.label if clip.is_moment else ""
-    return search.lower() in f"{clip.dungeon} {clip.raid} {zone}".lower() if search else True
+    game = clip.game if clip.game == wildstar.NAME else ""
+    return search.lower() in f"{clip.dungeon} {clip.raid} {zone} {game}".lower() if search else True
 
 
 # How the cards are ordered: the key is what the browser remembers.
@@ -525,6 +554,14 @@ def _mark_items(details: dict) -> list[tuple[float, str, str]]:
             for m in details.get("marks") or [] if isinstance(m, dict) and m.get("at") is not None]
 
 
+def _lost(details: dict) -> tuple[str, str, str]:
+    """What a pull that didn't end in a kill is called: a marker's word, a row's detail, and its end.
+    WildStar's notes don't say whether the group wiped or the foe was left."""
+    if details.get("kind") == "dungeon" or details.get("game") == wildstar.NAME:
+        return "not killed", "fought for ", "Not killed"
+    return "wipe", "wipe after ", "Wipe"
+
+
 def markers(details: dict) -> list[Marker]:
     """Everything worth jumping to in a clip, in time order."""
     found = []
@@ -542,7 +579,7 @@ def markers(details: dict) -> list[Marker]:
         if e.get("end") is not None:
             found.append(Marker(e["start"], "pull", f"{e['name']} pulled"))
             found.append(Marker(e["end"], "kill" if e.get("killed") else "wipe",
-                                f"{e['name']} {'killed' if e.get('killed') else 'wipe'}"))
+                                f"{e['name']} {'killed' if e.get('killed') else _lost(details)[0]}"))
         else:
             found.append(Marker(e["start"], "pull", f"{e['name']} pulled"))
     for d in details.get("deaths", []):
@@ -581,7 +618,7 @@ def boss_spans(details: dict, length: float) -> list[Span]:
         end = e.get("end")
         kind = "pull" if end is None else "kill" if e.get("killed") else "wipe"
         spans.append(Span(e["start"], end if end is not None else length, kind,
-                          f"{e['name']}: {'killed' if kind == 'kill' else 'wipe' if kind == 'wipe' else 'pulled'}"))
+                          f"{e['name']}: {'killed' if kind == 'kill' else _lost(details)[0] if kind == 'wipe' else 'pulled'}"))
     return spans
 
 
@@ -870,7 +907,7 @@ def event_rows(details: dict, best: dict | None = None) -> list[EventRow]:
         inside = [r for r in loose if e["start"] <= r.at <= (end if end is not None else float("inf"))]
         loose = [r for r in loose if r not in inside]
         deaths = sum(r.kind == "death" for r in inside)
-        detail = ("killed in " if kind == "kill" else "wipe after " if kind == "wipe" else "") \
+        detail = ("killed in " if kind == "kill" else _lost(details)[1] if kind == "wipe" else "") \
             + (mmss(end - e["start"]) if end is not None else "pulled")
         if kind == "kill" and e.get("forces") is not None:
             detail += f" · {e['forces']:.2f}% forces"
@@ -880,7 +917,7 @@ def event_rows(details: dict, best: dict | None = None) -> list[EventRow]:
             detail += f" · at {mmss(mine[e['name']])}, {split_text(mine[e['name']] - theirs[e['name']])}"
         children = sorted(inside, key=lambda r: r.at)
         if end is not None:
-            children.append(EventRow(end, kind, "Killed" if kind == "kill" else "Wipe"))
+            children.append(EventRow(end, kind, "Killed" if kind == "kill" else _lost(details)[2]))
         rows.append(EventRow(e["start"], kind, e["name"], detail, children))
     rows += loose
     return sorted(rows, key=lambda r: r.at)
@@ -1050,7 +1087,7 @@ def youtube_chapters(details: dict) -> list[tuple[float, str]]:
     pulls: dict[str, int] = {}
     for e in sorted(details.get("encounters", []), key=lambda e: e["start"]):
         pulls[e["name"]] = pulls.get(e["name"], 0) + 1
-        result = "" if e.get("end") is None else " (kill)" if e.get("killed") else " (wipe)"
+        result = "" if e.get("end") is None else " (kill)" if e.get("killed") else f" ({_lost(details)[0]})"
         again = f" pull {pulls[e['name']]}" if pulls[e["name"]] > 1 else ""
         marks.append((e["start"], f"{e['name']}{again}{result}"))
     chapters = []
@@ -1108,7 +1145,9 @@ def field_checks(data: dict, free_gb=None) -> dict[str, Check]:
     p, r, s = data["paths"], data["recorder"], data["storage"]
 
     folder = p["combat_log_dir"].strip()
-    if not folder:
+    if not data["wow"]["enabled"]:
+        pass   # only WoW writes one
+    elif not folder:
         checks["combat_log_dir"] = Check(ERROR, "Needed: the Logs folder next to WoW's _retail_ folder")
     else:
         hint = combat_log_hint(folder)
@@ -1164,6 +1203,16 @@ def field_checks(data: dict, free_gb=None) -> dict[str, Check]:
     if missing:
         checks["other_folders"] = Check(WARNING, "Not found (not mounted?): " + ", ".join(missing))
 
+    w = data["wildstar"]
+    if w["enabled"]:
+        folder = w["data_dir"].strip()
+        if folder and wildstar.is_data_dir(Path(folder).expanduser()):
+            checks["wildstar_dir"] = Check(OK, "Found")
+        else:
+            checks["wildstar_dir"] = Check(WARNING, (
+                "Not WildStar's data folder: it ends in AppData/Roaming/NCSOFT/WildStar" if folder
+                else "Needed for clips. Start WildStar once and click Find it, or pick the folder"))
+
     if s["stop_below_gb"] >= s["min_free_gb"] > 0:
         checks["stop_below_gb"] = Check(WARNING, "Recording stops before the warning comes: "
                                                  "set it below \"Warn below\"")
@@ -1188,12 +1237,15 @@ class Step:
 def setup_checklist(cfg, service_state: str) -> list[Step]:
     """What the app needs, each ticked or not. cfg is a config.Config (None: no config yet)."""
     if cfg is None:
-        return [Step(False, "Set up", "Open Settings and choose the two folders.")]
+        return [Step(False, "Set up", "Open Settings and choose your game.")]
     recorder = cfg.recorder_command[0] if cfg.recorder_command else ""
     missing = missing_tools()
-    hint = combat_log_hint(str(cfg.combat_log_dir)) if cfg.combat_log_dir else "Folder not found"
     out = cfg.output_dir
-    version, advanced = newest_log_header(cfg.combat_log_dir)
+    wild = []
+    if cfg.wildstar:
+        wild = [Step(wildstar.addon_status(cfg.wildstar_dir) in (addon.INSTALLED, addon.OLD),
+                     "WildStar's add-on installed",
+                     "WildStar gets no clips without it: Settings > Game and capture.", needed=False)]
     return [
         Step(bool(recorder and shutil.which(os.path.expanduser(recorder))),
              "gpu-screen-recorder installed",
@@ -1202,8 +1254,21 @@ def setup_checklist(cfg, service_state: str) -> list[Step]:
         Step(not missing, "ffmpeg, ffprobe and grep installed",
              f"Install {', '.join(missing)}: clips can't be cut without "
              f"{'them' if len(missing) > 1 else 'it'}." if missing else ""),
+        *(_wow_steps(cfg) if cfg.wow else []),
+        Step(bool(out and out.is_dir() and os.access(out, os.W_OK)), "Output folder ready",
+             "Settings > Game and capture: a folder you can write to (is the drive mounted?)."),
+        Step(service_state in ("active", "activating"), "Recorder service running",
+             "Start it from the tray menu, or Save in Settings."),
+        *wild,
+    ]
+
+
+def _wow_steps(cfg) -> list[Step]:
+    hint = combat_log_hint(str(cfg.combat_log_dir)) if cfg.combat_log_dir else "Folder not found"
+    version, advanced = newest_log_header(cfg.combat_log_dir)
+    return [
         Step(hint != "Folder not found", "Combat log folder found",
-             "Settings > Folders: the Logs folder next to WoW's _retail_ folder."),
+             "Settings > Game and capture: the Logs folder next to WoW's _retail_ folder."),
         Step(hint.startswith("Newest"), "Combat logging on",
              "No combat log in that folder yet. In WoW: Options > Network > Advanced Combat "
              "Logging, then type /combatlog (each time you log in), or let an addon such as "
@@ -1214,10 +1279,6 @@ def setup_checklist(cfg, service_state: str) -> list[Step]:
         Step(version is None or version <= combatlog.LOG_VERSION, "Combat log version known",
              f"WoW now writes combat log version {version}, newer than this app knows: clips may "
              "miss details until the app is updated.", needed=False),
-        Step(bool(out and out.is_dir() and os.access(out, os.W_OK)), "Output folder ready",
-             "Settings > Folders: a folder you can write to (is the drive mounted?)."),
-        Step(service_state in ("active", "activating"), "Recorder service running",
-             "Start it from the tray menu, or Save in Settings."),
     ]
 
 
@@ -1295,7 +1356,9 @@ def session_info(path: Path, details: dict, clips: list[dict], cut: bool = True)
     runs = sorted(runs, key=lambda r: r.get("run_offset") or 0)
     length = details.get("length")
     names = list(dict.fromkeys(r.get("raid") or r["dungeon"] for r in runs))
-    title = ", ".join(names) if names else ("Not cut into clips yet" if not cut else "No runs")
+    wild = details.get("game") == wildstar.NAME
+    title = (", ".join(names) if names else "Not cut into clips yet" if not cut
+             else wildstar.NAME if wild else "No runs")
     merged = {
         "clip_length": length,
         "runs": runs,
@@ -1312,6 +1375,8 @@ def session_info(path: Path, details: dict, clips: list[dict], cut: bool = True)
         "enemy_casts": details.get("enemy_casts") or [],
         **({"dispels": details["dispels"]} if isinstance(details.get("dispels"), list) else {}),
     }
+    if wild:
+        merged["game"] = wildstar.NAME
     n = len(runs)
     # Before it's cut, how many deaths and bosses it has isn't known yet.
     known = cut or bool(runs)
@@ -1319,10 +1384,11 @@ def session_info(path: Path, details: dict, clips: list[dict], cut: bool = True)
     counts = [f"{k} {word}{'s' if k != 1 else ''}"
               for k, word in ((n - pulls, "run"), (pulls, "pull")) if k]
     chip = (", ".join(counts) or "Session") if cut else "Not cut yet"
+    deaths = (sum(kind == "death" for _, kind, _ in _mark_items(merged)) if wild
+              else sum(r.get("deaths_total", 0) for r in runs))
     return ClipInfo(path, start, title, None, "", "session" if cut else "uncut",
-                    hours_minutes(length) if length else "",
-                    sum(r.get("deaths_total", 0) for r in runs) if known else None,
-                    sum(r.get("bosses_killed", 0) for r in runs) if known else None,
+                    hours_minutes(length) if length else "", deaths if known else None,
+                    sum(r.get("bosses_killed", 0) for r in runs) if known and not wild else None,
                     bool(details.get("keep")), merged, chip=chip)
 
 
@@ -1339,7 +1405,11 @@ def session_highlight_base(details: dict, start: float, end: float, started: flo
         best = {"dungeon": "Highlight", "label": "", "result": "", "run_start": started + start}
     return {**best, "marks": details.get("marks") or [], "casts": details.get("casts") or [], "spells": details.get("spells") or {},
             "player": details.get("player"), "casters": details.get("casters") or [],
-            **_enemy_keys(details)}
+            **_game_key(details), **_enemy_keys(details)}
+
+
+def _game_key(details: dict) -> dict:
+    return {"game": details["game"]} if details.get("game") else {}
 
 
 def _enemy_keys(details: dict) -> dict:
@@ -1357,7 +1427,7 @@ def session_copy_details(clip: ClipInfo) -> dict:
     return {"recording_start": clip.started, "length": d.get("clip_length"), "runs": d.get("runs", []),
             "marks": d.get("marks") or [], "keep": False, "chat_hidden": True, "player": d.get("player"),
             "casters": d.get("casters"), "casts": d.get("casts"), "spells": d.get("spells"),
-            **_enemy_keys(d)}
+            **_game_key(d), **_enemy_keys(d)}
 
 
 def load_sessions(processed_dir: Path, sessions_dir: Path, clips_dir: Path, read_sidecar,
@@ -1391,7 +1461,9 @@ def load_sessions(processed_dir: Path, sessions_dir: Path, clips_dir: Path, read
             try:
                 if not f.is_file() or f.stat().st_size < min_bytes:
                     continue
-                details = read_sidecar(f) if cut else {}
+                details = read_sidecar(f)
+                if not cut:   # what it has so far is only for cutting it, but for the game
+                    details = _game_key(details)
                 info = session_info(f, details, clips_of(f.name) if details.get("runs") is None
                                     else [], cut)
             except (OSError, ValueError, TypeError, KeyError):

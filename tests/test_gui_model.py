@@ -2,6 +2,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+from linux_wow_recorder import config, state
 from linux_wow_recorder.gui import model
 
 NOW = 1_800_000_000.0
@@ -43,7 +44,7 @@ def test_parse_capture_options():
     out = ("DP-1|2560x1440\nDP-2|2560x1440\nregion\n/dev/video1|2560x1472@2hz|yuyv\n"
            "/dev/video1|1280x720@30hz|mjpeg\nportal\n")
     assert model.parse_capture_options(out) == [
-        ("portal", "A window or screen you pick (e.g. only WoW)"), ("screen", "Whole screen: always DP-1, the first one gpu-screen-recorder lists"),
+        ("portal", "A window or screen you pick (e.g. only the game)"), ("screen", "Whole screen: always DP-1, the first one gpu-screen-recorder lists"),
         ("DP-1", "Monitor DP-1 (2560×1440)"), ("DP-2", "Monitor DP-2 (2560×1440)")]
     # older versions list "screen" themselves; X11 adds window and focused
     out = "window\nfocused\nscreen\nportal\nHDMI-A-1|1920x1080\n"
@@ -780,3 +781,37 @@ def test_marks_show_on_the_timeline_and_in_the_events():
     session = {"runs": [{"dungeon": "Ara-Kara", "run_offset": 100.0}], "marks": [mark]}
     assert [r.kind for r in model.session_event_rows(session)] == ["mark", "start"]
     assert model.highlight_around("mark", 40.0, None, 500.0) == (25.0, 50.0)
+
+
+# ── WildStar ──
+
+def test_waiting_names_wildstar_only_when_its_on():
+    assert model.describe({"state": state.WAITING}, "active").title == "Waiting for WoW"
+    assert model.describe({"state": state.WAITING, "wildstar": True}, "active").title \
+        == "Waiting for WoW or WildStar"
+    view = model.describe({"state": state.RECORDING, "session_start": 100.0, "flavor": "WildStar"},
+                    "active", 160.0)
+    assert view.details[0].startswith("WildStar since")
+
+
+def test_a_wildstar_session():
+    details = {"recording_start": 100.0, "length": 600.0, "runs": [], "game": "WildStar",
+               "marks": [{"kind": "kill", "what": "Killed Yeti", "at": 5.0},
+                         {"kind": "death", "what": "Death", "at": 9.0}]}
+    s = model.session_info(Path("x.mkv"), details, [])
+    assert (s.game, s.dungeon, s.deaths, s.bosses_killed) == ("WildStar", "WildStar", 1, None)
+    assert model.session_copy_details(s)["game"] == "WildStar"
+    assert model.session_highlight_base(s.details, 0, 10, 100.0)["game"] == "WildStar"
+    wow = model.session_info(Path("x.mkv"), {**details, "game": None}, [])
+    assert (wow.game, wow.dungeon, wow.deaths, wow.bosses_killed) == ("WoW", "No runs", 0, 0)
+    assert "game" not in model.session_copy_details(wow)
+
+
+def test_the_checklist_asks_for_wildstars_addon_only_when_its_on(tmp_path):
+    data = config.load_raw(tmp_path / "missing.toml")
+    data["paths"] = {"combat_log_dir": str(tmp_path), "output_dir": str(tmp_path)}
+    titles = [s.title for s in model.setup_checklist(config.from_dict(data), "active")]
+    assert not any("WildStar" in t for t in titles)
+    data["wildstar"]["enabled"] = True
+    last = model.setup_checklist(config.from_dict(data), "active")[-1]
+    assert "WildStar" in last.title and not last.ok and not last.needed

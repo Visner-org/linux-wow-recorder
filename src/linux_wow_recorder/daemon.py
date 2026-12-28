@@ -1,4 +1,4 @@
-"""The main loop: watches for WoW, records each session, then cuts the clips."""
+"""The main loop: watches for WoW, WildStar or both, records each session, then cuts the clips."""
 
 import logging
 import os
@@ -6,20 +6,21 @@ import shlex
 import signal
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import APP_TITLE, __version__, addon, handoff, logs, portal, service, state
-from .clips import (SessionResult, cleanup, free_gb, new_recording_path, process_pending,
-                    stale_recordings)
+from . import APP_TITLE, __version__, addon, handoff, logs, portal, service, state, wildstar
+from .clips import (SessionResult, cleanup, free_gb, mark_wildstar, new_recording_path,
+                    process_pending, sidecar_path, stale_recordings)
 from .combatlog import (KEY_DONE, combat_logs_between, last_event_time, log_opened,
-                        read_log_events, run_in_progress)
+                        moments_name, read_log_events, run_in_progress)
 from .config import WOW_SOUND, Config
-from .detect import find_wow, find_wow_process, wow_alive, wow_window
+from .detect import WOW_TITLE, find_wow, find_wow_process, wow_alive, wow_window
 from .notify import Notifier
-from .recorder import WOW_SOUND_NAME, Recorder
+from .recorder import WOW_SOUND_NAME, Recorder, wildstar_pick
 
 log = logging.getLogger(__name__)
 
@@ -48,6 +49,8 @@ LOG_CHECK_AFTER = 600
 # Until a combat log is found, the logs folder is looked at this often.
 LOG_RECHECK_INTERVAL = 60
 NO_LOG_PROBLEM = "No combat log is being written. Is combat logging on?"
+# The same for WildStar, whose clips are cut by the add-on's notes.
+NO_ADDON_PROBLEM = "No clips from WildStar: its Fight Notes add-on isn't installed (Settings)."
 # While "Cut the clips so far" waits for a key or boss pull to end, the combat log is read
 # this often.
 CUT_CHECK_INTERVAL = 30
@@ -112,6 +115,19 @@ class Session:
     log_missing: bool = False    # the no-combat-log warning is up
     last_disk_check: float = 0.0
 
+    @property
+    def is_wildstar(self) -> bool:
+        return self.flavor == wildstar.NAME
+
+    @property
+    def game(self) -> str:
+        return self.flavor if self.is_wildstar else f"WoW {self.flavor}"
+
+    @property
+    def name(self) -> str:
+        """The game's name for messages."""
+        return wildstar.NAME if self.is_wildstar else "WoW"
+
 
 def run_summary(run) -> str:
     """" · 3/3 bosses · 2 deaths · 2 lusts", for the Discord message."""
@@ -125,6 +141,18 @@ def run_summary(run) -> str:
     if run.lusts:
         parts.append(f"{len(run.lusts)} lust{'s' if len(run.lusts) != 1 else ''}")
     return "".join(f" · {p}" for p in parts)
+
+
+def wildstar_dungeon(run) -> str:
+    """A WildStar dungeon for a message: "Stormtalon's Lair (24m52s) · 3 tough foes killed · 1
+    death". Only a name the app knows is said."""
+    killed = sum(e.killed for e in run.encounters)
+    parts = [f"{run.name if wildstar.known(run.name) else 'A dungeon or match'} ({run.length})"]
+    if killed:
+        parts.append(f"{killed} tough foe{'s' if killed != 1 else ''} killed")
+    if n := len(run.deaths):
+        parts.append(f"{n} death{'s' if n != 1 else ''}")
+    return " · ".join(parts)
 
 
 def raid_summary(pulls) -> list[str]:
@@ -155,6 +183,7 @@ class Daemon:
         self._cutter: threading.Thread | None = None
         self._cut_again = False   # a session ended while cutting: go round once more
         self._stale_warned: set[str] = set()   # un-cut recordings past retention, told once
+        self._wildstar_told: set[str] = set()   # what kept a WildStar recording uncut, told once
         self._hooks: list[threading.Thread] = []   # after_clips commands still running
         self._handing: set[Path] = set()   # the clips those commands have now
         # A newer version installed under the service: it restarts into it once nothing is going
@@ -173,23 +202,32 @@ class Daemon:
         signal.signal(signal.SIGINT, self._on_signal)
         cfg = self.cfg
         log.info(f"{APP_TITLE} {__version__} on {logs.system_summary()}")
-        log.info(f"Combat logs : {cfg.combat_log_dir}")
+        if cfg.wow:
+            log.info(f"Combat logs : {cfg.combat_log_dir}")
         log.info(f"Output      : {cfg.output_dir}")
         log.info(f"Recorder    : {shlex.join(cfg.recorder_command)} -w {cfg.capture}")
 
-        self.status.update(state=state.WAITING, free_gb=self._free())
+        self.status.update(state=state.WAITING, free_gb=self._free(), wow=cfg.wow,
+                           wildstar=cfg.wildstar)
         if self.recorder.adopt_leftover():
             log.warning("A recorder left running by an earlier run was found; stopping it.")
             self.recorder.stop()
-        if not find_wow():
+        if not cfg.wow or not find_wow():
             self.start_cutting()   # whatever an earlier run left behind
-        addon.refresh(cfg.combat_log_dir)
+        if cfg.wow:
+            addon.refresh(cfg.combat_log_dir)
+        if cfg.wildstar:
+            log.info(f"WildStar    : {cfg.wildstar_dir or 'its folder is not set'}")
+            try:
+                wildstar.refresh_addon(cfg.wildstar_dir)
+            except Exception:   # WoW is recorded whatever is wrong with WildStar's folder
+                log.exception("Couldn't check WildStar's add-on")
 
-        log.info("Watching for WoW...")
+        log.info(self.watching)
         misses = 0
         while not self._stop.is_set():
             try:
-                found = find_wow_process()
+                found = self.find_game()
                 flavor = found[0] if found else None
                 if self.session is None:
                     if found:
@@ -226,8 +264,22 @@ class Daemon:
             self.restart_into_new_version()
         log.info("Exiting.")
 
+    @property
+    def watching(self) -> str:
+        return f"Watching for {self.cfg.games}..."
+
+    def find_game(self) -> tuple[str, str, int] | None:
+        """The running game, of those that are on in the config; WoW comes first. During a
+        session, only that session's game counts."""
+        s, found = self.session, None
+        if self.cfg.wow and not (s and s.is_wildstar):
+            found = find_wow_process()
+        if self.cfg.wildstar and not found and (s is None or s.is_wildstar):
+            found = wildstar.find_game()
+        return found
+
     def update_ready(self) -> bool:
-        """True when a newer version has been installed and nothing is going on: no WoW session
+        """True when a newer version has been installed and nothing is going on: no session
         (recording or paused), no clips being cut, no after_clips command running."""
         now = time.time()
         if now - self._update_checked < service.UPDATE_CHECK_SECONDS:
@@ -243,7 +295,7 @@ class Daemon:
         if busy:
             if self._update_waiting != found:
                 self._update_waiting = found
-                log.info(f"Version {found} was installed; restarting into it once WoW is closed "
+                log.info(f"Version {found} was installed; restarting into it once the game is closed "
                          "and the clips are cut.")
             return False
         log.info(f"Version {found} was installed; restarting into it.")
@@ -264,9 +316,11 @@ class Daemon:
     # ── Sessions ──
 
     def start_session(self, flavor: str, exe: str | None = None, pid: int | None = None):
-        log.info(f"WoW {flavor} ({exe}) started; recording.")
         with self._lock:
             self.session = s = Session(flavor, start=time.time(), pid=pid)
+        log.info(f"{s.game} ({exe}) started; recording.")
+        self.recorder.token = wildstar_pick(self.cfg.recorder_command) if s.is_wildstar else None
+        self.recorder.cover_off = s.is_wildstar and self.cfg.wow and not self.cfg.wildstar_cover
         # Requests for this same WoW from before the service restarted (a Settings save, say)
         # still hold; any others were for the session before.
         state.carry_requests(s.start, pid)
@@ -293,12 +347,12 @@ class Daemon:
             s.window_wait = s.window_seen = 0.0
             return False
         now = time.time()
-        shown = wow_window(s.pid)
+        shown = wow_window(s.pid, wildstar.NAME if s.is_wildstar else WOW_TITLE)
         if not s.window_wait:
             if shown is not False:
                 return False
             s.window_wait = now
-            log.info("Waiting for WoW's window before opening the screen-share dialog.")
+            log.info(f"Waiting for {s.name}'s window before opening the screen-share dialog.")
             if self.status.data["state"] == state.RECORDING:   # a new WoW: the old one's recording ended
                 self.status.update(state=state.WAITING, recording_file=None)
         if shown and not s.window_seen:
@@ -306,7 +360,7 @@ class Daemon:
         waited_out = now - s.window_wait >= WINDOW_WAIT
         if shown is None or waited_out or (s.window_seen and now - s.window_seen >= WINDOW_SETTLE):
             if waited_out and not s.window_seen:
-                log.warning("WoW's window wasn't seen; opening the screen-share dialog anyway.")
+                log.warning(f"{s.name}'s window wasn't seen; opening the screen-share dialog anyway.")
             s.window_wait = s.window_seen = 0.0
             return False
         return True
@@ -334,18 +388,28 @@ class Daemon:
                                "this session isn't being recorded.")
             return
         s.disk_stopped = False   # there's room again: a recorder that dies is restarted
-        if self.recorder.start(new_recording_path(cfg)):
+        path = new_recording_path(cfg)
+        if s.is_wildstar:   # before it exists, so it's never taken for WoW's
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                mark_wildstar(path)
+            except OSError as e:
+                self.cant_mark(e)
+                return
+        if self.recorder.start(path):
             self.status.update(free_gb=round(free, 1), capture=self.recorder.capture_mode)
             s.picking = self.recorder.waiting_for_pick()
             if s.picking:
                 self.status.update(state=state.NOT_RECORDING, recording_file=None, picking=True,
-                                   problem=PICK_PROBLEM)
+                                   problem=PICK_PROBLEM.replace("WoW", s.name))
             else:
                 self.status.update(state=state.RECORDING, recording_file=str(self.recorder.file),
                                    picking=False)
                 self.check_cover()
                 self.announce()
             return
+        if s.is_wildstar and not path.exists():
+            sidecar_path(path).unlink(missing_ok=True)
         if self.recorder.canceled():
             self.not_picked()
             return
@@ -353,6 +417,16 @@ class Daemon:
                            problem="The recorder didn't start.")
         if not s.alerted:
             s.alerted = True
+            self.notifier.send("recording_failed", f"⚠️ **The recorder didn't start.** {SEE_LOG}")
+
+    def cant_mark(self, error: OSError):
+        """The output folder can't be written to, so a WildStar recording can't be either. Tried
+        again by check_session, like a recorder that failed."""
+        log.error(f"Couldn't write in the output folder: {error}")
+        self.status.update(state=state.NOT_RECORDING, recording_file=None, picking=False,
+                           problem="The output folder can't be written to.")
+        if not self.session.alerted:
+            self.session.alerted = True
             self.notifier.send("recording_failed", f"⚠️ **The recorder didn't start.** {SEE_LOG}")
 
     def check_cover(self):
@@ -396,12 +470,13 @@ class Daemon:
         return False
 
     def check_session(self, pid: int | None = None):
-        """pid: WoW's process now."""
+        """pid: the game's process now."""
         s = self.session
         self.check_monitor()
         self.check_repick()
-        self.check_cut()
-        self.check_keys_done()
+        if not s.is_wildstar:   # its clips can't be cut before it closes
+            self.check_cut()
+            self.check_keys_done()
         if self.check_pause() or self.check_pick() or self.check_capture(pid):
             return
         if s.window_wait:
@@ -430,7 +505,10 @@ class Daemon:
             self.check_audio()
         if not s.log_found and now - s.log_checked >= LOG_RECHECK_INTERVAL:
             s.log_checked = now
-            self.check_combat_log(s, now)
+            if s.is_wildstar:
+                self.check_addon(s)
+            else:
+                self.check_combat_log(s, now)
         if self.recorder.is_running():
             s.good_since = s.good_since or now
             if now - s.good_since >= GOOD_AFTER:
@@ -468,7 +546,7 @@ class Daemon:
         s = self.session
         if not s.announced:
             s.announced = True
-            self.notifier.send("session_started", f"🔴 WoW {s.flavor} started; recording.")
+            self.notifier.send("session_started", f"🔴 {s.game} started; recording.")
 
     def recording_again(self):
         """After a new recording was started for what went wrong: the problem goes, once it's
@@ -647,7 +725,8 @@ class Daemon:
         window, records its last frame. The recording so far is kept; a new one starts once
         WoW is back. True while waiting for that."""
         s = self.session
-        if pid is not None and s.pid is not None and pid != s.pid and wow_alive(s.pid):
+        if pid is not None and s.pid is not None and pid != s.pid and \
+                (wildstar.alive(s.pid) if s.is_wildstar else wow_alive(s.pid)):
             # Another process naming WoW's .exe (a launcher's) was found first: the same WoW.
             s.pid = pid
         restarted = pid is not None and s.pid is not None and pid != s.pid
@@ -655,20 +734,20 @@ class Daemon:
             waited = time.time() - s.lost_at
             if restarted or waited >= CAPTURE_RETRY:
                 s.lost_at, s.pid = 0.0, pid if pid is not None else s.pid
-                log.info("WoW is back; starting a new recording.")
+                log.info(f"{s.name} is back; starting a new recording.")
                 self.start_recording()
                 self.recording_again()
                 return False
             if waited >= CAPTURE_NOTICE and self.status.data["state"] != state.NOT_RECORDING:
-                log.warning("WoW's window closed but WoW is still running; not recording.")
+                log.warning(f"{s.name}'s window closed but {s.name} is still running; not recording.")
                 pick = " (pick it in the screen-share dialog)" if self.recorder.capture_mode == "portal" else ""
                 self.status.update(state=state.NOT_RECORDING, problem=(
-                    f"WoW's window closed: recording again when it's back{pick}."))
+                    f"{s.name}'s window closed: recording again when it's back{pick}."))
             return True
         if pid is not None and s.pid is None:
             s.pid = pid
         if restarted:
-            log.info(f"WoW restarted (process {s.pid} -> {pid}).")
+            log.info(f"{s.name} restarted (process {s.pid} -> {pid}).")
             s.pid = pid
         # A window picked in the screen-share dialog can't follow a new WoW: its window is new.
         lost = (self.recorder.is_running() and self.recorder.capture_lost()) or \
@@ -676,8 +755,8 @@ class Daemon:
         if not lost:
             return False
         s.captures_lost += 1
-        log.info("What was being recorded is gone (WoW's window closed). The recording so "
-                 "far is kept; a new one starts if WoW comes back.")
+        log.info(f"What was being recorded is gone ({s.name}'s window closed). The recording so "
+                 f"far is kept; a new one starts if {s.name} comes back.")
         self.recorder.stop()
         self.status.update(recording_file=None)
         if restarted and s.captures_lost <= MAX_RESTARTS:   # WoW's already back
@@ -699,7 +778,7 @@ class Daemon:
         log.info(f"Programs with sound now: {', '.join(apps) or 'none'}")
         wanted = {n.lower() for n in (self.recorder.game_exe or "", WOW_SOUND_NAME) if n}
         if not wanted & {a.lower() for a in apps}:
-            log.warning("WoW's sound isn't among them, so it isn't being recorded. Please "
+            log.warning(f"{self.session.name}'s sound isn't among them, so it isn't being recorded. Please "
                         "report the list above.")
 
     def check_combat_log(self, s: Session, now: float):
@@ -728,6 +807,23 @@ class Daemon:
         self.notifier.send("combat_log_off", "⚠️ **WoW is running but no combat log is being "
                            "written**, so this session's runs can't be clipped. Is combat "
                            "logging on?")
+
+    def check_addon(self, s: Session):
+        """check_combat_log for WildStar: says so while its add-on isn't installed."""
+        found = wildstar.addon_status(self.cfg.wildstar_dir) in (addon.INSTALLED, addon.OLD)
+        if found:
+            s.log_found = True
+            if s.log_missing and self.status.data.get("problem") == NO_ADDON_PROBLEM:
+                self.status.update(problem=None)
+                self.check_cover()
+            return
+        if not s.log_missing:
+            s.log_missing = True
+            log.warning("WildStar's Fight Notes add-on isn't installed, or its folder in Settings "
+                        "is wrong; this session can't be clipped without it.")
+            self.status.update(problem=NO_ADDON_PROBLEM)
+            self.notifier.send("combat_log_off", "⚠️ **WildStar is running without the Fight Notes "
+                               "add-on**, so this session can't be clipped.")
 
     def check_pause(self) -> bool:
         """Pauses or resumes recording as the desktop app (or the CLI) asked. True while
@@ -769,24 +865,24 @@ class Daemon:
                                f"⚠️ Low disk space: **{free:.1f} GB** free in the output folder.")
 
     def end_session(self):
-        log.info("WoW closed; finishing the session.")
+        log.info(f"{self.session.game} closed; finishing the session.")
         # Closing WoW takes its window first, which ends the recording (lost_at).
         was_recording = bool(self.session.lost_at) or (
             self.recorder.is_running() and not self.session.picking)
         self.recorder.stop()
-        length = time.time() - self.session.start
+        length, game = time.time() - self.session.start, self.session.name
         with self._lock:
             self.session = None
         state.clear_requests()
         if was_recording:
             hours, rest = divmod(int(length), 3600)
-            self.notifier.send("session_ended", f"⏹️ WoW closed after {hours}h{rest // 60:02d}m; "
+            self.notifier.send("session_ended", f"⏹️ {game} closed after {hours}h{rest // 60:02d}m; "
                                                 "the recording is saved. Cutting clips...")
         self.status.update(state=state.WAITING, flavor=None, session_start=None, wow_pid=None,
                            recording_file=None, problem=None, picking=False, capture=None,
                            monitor_switch=False, cut_waiting=False, free_gb=self._free())
         self.start_cutting()
-        log.info("Watching for WoW...")
+        log.info(self.watching)
 
     # ── After a session ──
 
@@ -891,27 +987,37 @@ class Daemon:
         clips = [(run, clip) for r in results for run, clip in r.clips]
         if clips:
             log.info(f"{len(clips)} clip(s) saved in {self.cfg.clips_dir}")
+            # A WildStar zone isn't said: a housing plot's can have a player's name in it.
+            wild = {clip for r in results if r.game == wildstar.NAME for _, clip in r.clips}
             lines = [f"✅ **{len(clips)}** clip(s) saved:"]
             lines += [f"• {run.name} {run.label} ({run.length}){run_summary(run)}"
-                      for run, _ in clips if not run.is_raid and not run.is_moment]
-            lines += [f"• {run.name}{f' ({run.label})' if run.label else ''}"
-                      for run, _ in clips if run.is_moment]
+                      for run, _ in clips if not run.is_raid and not run.is_moment and not run.kind]
+            lines += [f"• {wildstar_dungeon(run)}" for run, _ in clips if run.kind]
+            lines += [f"• {moments_name(m.message_text for m in run.moments)}"   # names nobody
+                      f"{f' ({run.label})' if run.label and clip not in wild else ''}"
+                      for run, clip in clips if run.is_moment]
             lines += raid_summary([run for run, _ in clips if run.is_raid])
             self.notifier.send("clips_ready", "\n".join(lines))
         for r in results:
             if r.problem:
+                if r.game == wildstar.NAME and r.detail in self._wildstar_told:
+                    continue   # the same recording again: its folder is still missing, say
+                if r.game == wildstar.NAME:
+                    self._wildstar_told.add(r.detail)
                 log.warning(r.detail)
                 self.notifier.send(r.problem, f"⚠️ {r.detail}")
         if results and not clips and not any(r.problem for r in results):
-            log.info("No dungeon runs or raid pulls this session.")
-            self.notifier.send("no_runs", "Session recorded; no dungeon runs or raid pulls in it.")
+            what = ("fights" if all(r.game == wildstar.NAME for r in results)
+                    else "dungeon runs or raid pulls")
+            log.info(f"No {what} this session.")
+            self.notifier.send("no_runs", f"Session recorded; no {what} in it.")
 
     def run_hook(self, clips: list[Path]):
         """Runs the after_clips command on clips. Called in a thread of its own."""
         try:
             cmd = shlex.split(self.cfg.after_clips)
             cmd[0] = os.path.expanduser(cmd[0])
-            log.info(f"Running the after_clips hook: {cmd[0]} ({len(clips)} clip(s))")
+            log.info(f"Running the after_clips hook ({len(clips)} clip(s))")
             result = subprocess.run([*cmd, *map(str, clips)], capture_output=True, text=True,
                                     timeout=4 * 3600)
             output = (result.stdout + result.stderr).strip()
@@ -919,7 +1025,8 @@ class Daemon:
         except (OSError, ValueError, IndexError, subprocess.TimeoutExpired) as e:
             output, failed = str(e), True
         if output:
-            log.info(f"Hook output:\n{output}")
+            # Indented: a line of it can't pass for one of the log's own (logs._without_hook).
+            log.info("Hook output:\n" + textwrap.indent(output, "    ", lambda _line: True))
         try:
             if not failed:
                 handoff.done(clips)

@@ -343,6 +343,44 @@ the folder ("Forever"). Helpers next to the game (`WowVoiceProxy.exe`, ...) and 
 launcher, which names the game in its arguments, are skipped. Add a new client's .exe to
 `FLAVORS` once its name is known.
 
+## WildStar
+
+The games played are `[wow] enabled` (on unless a config says otherwise) and `[wildstar] enabled`,
+one question for the user (`config.game_choice`, `choose_games`). With only WildStar on
+(`Config.wildstar_only`) nothing looks for WoW, and the windows hide what's about it (settings'
+`only_for`, the browser's `game_view`).
+
+With WildStar on, `Daemon.find_game` also asks `wildstar.find_game`, which knows
+the game by its command line (`/auth ... /SettingsKey WildStar`; no .exe is named in it). WoW comes
+first when both start at once, and a session keeps its game. Everything that differs hangs on
+`Session.is_wildstar`:
+
+- **Its recordings are marked** (`clips.mark_wildstar`: `"game": "WildStar"` in the recording's
+  `.json`), so they're told apart after a restart too.
+- **No combat log.** The add-on `addon/FightNotes` notes fights, foes, kills and deaths, as
+  `time;kind;text` lines. WildStar writes them to `AddonSaveData/<account>/FightNotes_0_Acct.xml` at
+  logout or `/reloadui`, so `_process_all` leaves its recordings until the game has closed, and
+  `cut-now` is refused.
+- **Clips** are `Run`s with moments, like the WoW addon's (`wildstar.find_runs`), so the clips window
+  needs nothing special. `ClipInfo.game` tells them apart.
+- **Dungeons** (`find_dungeons`) are one more clip each, `Run.kind` `"dungeon"`. A stay starts at "match
+  entered", or at a loading screen into a place in `KNOWN`, and ends at "match exited" or the next
+  loading screen. All of it is a guess until someone records one. The fights are cut apart from it, and
+  an error in it is only logged.
+- **Names:** only mobs' names get into a clip's name, since that goes in messages (`_units`); the add-on
+  writes "a player" for anyone else (since 0.2.3). Messages leave out the zone, as a housing plot's
+  can have a player's name in it. The account's folder name is never logged.
+- **Its notes in a report** (`report_lines`) are kept only when known to be harmless; anything new in the
+  notes is left out until it's added there.
+- **A game turned off:** its recordings stay in `sessions/`, uncut (`clips.off_waiting`).
+- **Its screen-share pick** is kept apart (`recorder.WILDSTAR_PICKS`: the state folder, or the
+  recorder's own folder when it's the Flatpak, which can't write in ours).
+
+`wildstar.addon_status` compares versions as numbers and never replaces a newer add-on, or another
+author's of the same name (`CLASH`). Bump
+`Version` in its `toc.xml` (and in the .lua) with any change. `tests/fixtures/fight_notes.lua` runs it
+against a pretend game (needs luajit or lua).
+
 ## The code
 
 | File | Does |
@@ -352,6 +390,7 @@ launcher, which names the game in its arguments, are skipped. Add a new client's
 | `cover/` | the boxes drawn over the recording: `cover.c`, a gpu-screen-recorder plugin (`-p`) built by `tools/build-cover.sh`, and what loads it. If it fails, recording goes on without it. |
 | `portal.py` | checks the screen-share service (xdg-desktop-portal) has ScreenCast; restarts it |
 | `combatlog.py` | finds dungeon runs, bosses, deaths and lusts in the combat log (`_RunFinder`: one method per event), the group's and the enemies' casts and dispels (`read_casts`), the hits before a death (`read_hits`), and moments (`find_moments`) |
+| `wildstar.py` | WildStar: finds the game and its data folder, installs its add-on, reads the notes ([WildStar](#wildstar)) |
 | `addon.py` | installs the WoW addon, reads its saved level-ups and elites |
 | `cooldowns.py` | the major cooldowns, by spell ID and kind (damage, healing, defensive) |
 | `clips.py` | cuts recordings into clips with ffmpeg, writes the `.json` details, retention cleanup |
@@ -444,7 +483,9 @@ launcher, which names the game in its arguments, are skipped. Add a new client's
 - **Themes**: `gui/theme.py`, picked in Settings > Appearance and kept in `gui.ini`. Vaporwave
   and its other colours (`_LOOKS`: a hue for the panels and four accents; a new line adds one)
   look the same everywhere: Qt's Fusion style, a palette, a style sheet, a painted window
-  background and the app's own icons (`gui/icons/`). Desktop keeps the
+  background and the app's own icons (`gui/icons/`). Cosmic Toon (`Toon`) is one of them that
+  names all its colours, and has an `ink`: with one, `_toon_sheet` goes on top of the style sheet
+  and painted things get an outline (`theme.ink`, `theme.outline`). Desktop keeps the
   desktop's style, colours and icons, and follows it when they change. `theme.switch` changes
   every open window: each is a `theme.Themed`, and sets what the style sheet can't reach in its
   `apply_theme`. Paint code asks `theme` for its colours every time. The tray icon always
@@ -462,10 +503,10 @@ launcher, which names the game in its arguments, are skipped. Add a new client's
   Full sessions (`model.load_sessions`) are `ClipInfo`s too, so the cards, table, player and
   timeline serve both; a recording without a `.json` (cut by 0.5.0 or earlier) gets its runs
   from its clips' details, moved by `shift_run`.
-- **Settings window**: pages in a sidebar (Folders and capture, Sound, Clips and storage,
-  Notifications, WoW addon, Advanced, Appearance, About: the version, links and the GPL from the
-  installed package's `licenses/LICENSE`, via `model.license_text`); with no config file, the same pieces are a three-step setup
-  (folders, what to record, a 5-second test). Each field has a check line under it
+- **Settings window**: pages in a sidebar (Game and capture, Sound, Clips and storage,
+  Notifications, WoW addon, WildStar, Advanced, Appearance, About: the version, links and the GPL from the
+  installed package's `licenses/LICENSE`, via `model.license_text`); with no config file, the same pieces are a four-step setup
+  (which game, folders, what to record, a 5-second test). Each field has a check line under it
   (`model.field_checks`), and a page with a problem gets a ⚠ in the sidebar; an empty needed
   field turns red only after Next or Save. The service reads the config once, when it starts,
   so Save restarts it only if the form differs from the config file (or it should run and
@@ -488,7 +529,8 @@ Rules, for every change:
 3. **No uploading, no crash reporting, no "send" button.** The report file is written where the
    user chooses; sharing it is up to them.
 4. **Nothing identifying**: `logs.clean` replaces webhook links, the home folder, the computer's
-   name, the user name and IP addresses in every log line and in the report. Don't log other
+   name, the user name, IP addresses and the names of players dueled (from clip names) in every
+   log line and in the report, and leaves out moment clips' zones. Don't log other
    players' names from the combat log.
 5. **Capped**: 1 MB per file with 4 old copies, 10 session logs, nothing older than 30 days.
 6. **Plain text**, so the user can read exactly what a report contains.
@@ -509,7 +551,7 @@ traceback; `faulthandler` writes hard crashes to `crash.log`.
   packaging-only change does the same.
 - **Never two different builds under one number.**
 - The middle number is for a bigger step (1.2 → 1.3); a change that breaks an existing config
-  file or command means 2.0.
+  file or command, or a very big step (2.0.0: a second game), raises the first.
 
 Each build gets an entry in the `%changelog` of `packaging/linux-wow-recorder.spec`. Build both
 packages (`build-rpm.sh`, then `build-deb.sh`, which rebuilds the same wheel) and attach the

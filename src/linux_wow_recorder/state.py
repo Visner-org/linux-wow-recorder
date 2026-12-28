@@ -21,7 +21,7 @@ STATUS_FILE = (Path(_runtime) / APP_NAME if _runtime else STATE_DIR) / "status.j
 CONTROL_FILE = STATUS_FILE.with_name("control.json")
 
 # What the daemon is doing.
-WAITING = "waiting"         # watching for WoW
+WAITING = "waiting"         # watching for the game
 RECORDING = "recording"
 NOT_RECORDING = "not_recording"   # WoW is running but the recorder failed or the disk is full
 PROCESSING = "processing"   # cutting clips after a session
@@ -37,7 +37,9 @@ class Status:
         self.data = {
             "pid": os.getpid(),
             "state": WAITING,
-            "flavor": None,             # "Retail", "Classic", ... while WoW runs
+            "wow": True,                # which games are recorded
+            "wildstar": False,
+            "flavor": None,             # "Retail", "Classic", ... while WoW runs, or "WildStar"
             "session_start": None,      # Unix time WoW was found
             "wow_pid": None,            # WoW's process, so requests outlive a service restart
             "recording_file": None,
@@ -75,6 +77,19 @@ def read(path: Path = STATUS_FILE) -> dict | None:
     return data if data.get("state") != STOPPED else None
 
 
+def game(status: dict | None) -> str:
+    """The game that's running, for messages: "WoW" or "WildStar"."""
+    return "WildStar" if (status or {}).get("flavor") == "WildStar" else "WoW"
+
+
+def games(status: dict | None) -> list[str]:
+    """The games the service records: "WoW", "WildStar" or both. One from before 2.0.1 doesn't
+    say WoW, and records it."""
+    status = status or {}
+    return [name for name, on in (("WoW", status.get("wow", True)),
+                                  ("WildStar", status.get("wildstar"))) if on] or ["WoW"]
+
+
 def request_pause(pause: bool, path: Path | None = None, status_path: Path | None = None) -> str | None:
     """Asks the service to stop recording for the rest of this WoW session (pause) or to record
     again. It applies to the session running now only: the next time WoW starts, it records.
@@ -96,7 +111,10 @@ def request_repick(path: Path | None = None, status_path: Path | None = None) ->
 
 def request_cut(path: Path | None = None, status_path: Path | None = None) -> str | None:
     """Asks the service to cut the clips recorded so far this session and record on in a new
-    file; inside a key or a boss pull, once it ends."""
+    file; inside a key or a boss pull, once it ends. Not for WildStar, which saves what its clips
+    are cut by only when it closes."""
+    if game(read(status_path or STATUS_FILE)) == "WildStar":
+        return "WildStar's clips are cut when it closes."
     return _request(path, status_path, cut=time.time())
 
 
@@ -106,7 +124,7 @@ def _request(path: Path | None, status_path: Path | None, **asked) -> str | None
     if status is None:
         return "The recorder service isn't running."
     if not status.get("session_start"):
-        return "WoW isn't running."
+        return ("No game is running." if len(games(status)) > 1 else f"{games(status)[0]} isn't running.")
     data = _requests(status["session_start"], path)
     data.update(asked, session=status["session_start"], wow_pid=status.get("wow_pid"),
                 asked=time.time())

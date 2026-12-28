@@ -9,7 +9,7 @@ pytest.importorskip("pytestqt")
 pytest.importorskip("PySide6.QtMultimedia")
 
 from PySide6.QtCore import Qt  # noqa: E402
-from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPalette  # noqa: E402
+from PySide6.QtGui import QColor, QGuiApplication, QIcon, QImage, QPainter, QPalette  # noqa: E402
 
 from linux_wow_recorder import config, service  # noqa: E402
 from linux_wow_recorder.gui import browser, settings, theme  # noqa: E402
@@ -29,6 +29,8 @@ def test_every_icon_named_is_there(qapp):
     named = set(re.findall(r'url\("([^"]+)"\)', theme.style_sheet()))
     source = "".join(f.read_text() for f in Path(theme.__file__).parent.glob("*.py"))
     named |= {str(theme.ICONS / f"{n}.svg") for n in re.findall(r'theme\.icon\("([a-z]+)"', source)}
+    theme.switch(qapp, "toon")
+    named |= set(re.findall(r'url\("([^"]+)"\)', theme.style_sheet()))
     assert named and not [f for f in named if not Path(f).is_file()]
     for f in theme.ICONS.glob("*.svg"):
         assert not QIcon(str(f)).pixmap(20, 20).isNull(), f.name
@@ -56,6 +58,38 @@ def test_text_is_readable_on_the_panels(qapp, name):
         assert min(_contrast(t, QColor(panel)) for t in texts) >= 4.5
     for button in (look.main, look.main_light, look.warm):
         assert _contrast(QColor(look.deep), QColor(button)) >= 4.5
+
+
+def test_text_is_readable_all_over_the_space_cartoon(qapp):
+    theme.switch(qapp, "toon")
+    look = theme._LOOKS["toon"]
+    texts = [QColor(theme.TEXT), theme.muted(), QColor(look.second), QColor(look.warm),
+             *(theme.color(n) for n in ("good", "warning", "error", "keep"))]
+    for w, h in ((760, 680), (1400, 860)):   # its background: the stars and the planet too
+        picture = QImage(w, h, QImage.Format_RGB32)
+        p = QPainter(picture)
+        theme._paint_backdrop(p, w, h, look)
+        p.end()
+        behind = {picture.pixel(x, y) for x in range(0, w, 3) for y in range(6, h, 3)}
+        assert min(_contrast(t, QColor(c)) for t in texts for c in behind) >= 4.5
+    for row in look.glass:
+        assert min(_contrast(t, QColor(row)) for t in texts) >= 4.5
+    assert min(_contrast(t, QColor(look.picked)) for t in (texts[0], theme.muted(),
+                                                          theme.color("keep"))) >= 4.5
+    for button in look.button[:2]:
+        assert _contrast(QColor(theme.TEXT), QColor(button)) >= 4.5
+    badges = [theme.muted(), *(theme.color(n) for n in ("good", "warning", "highlight"))]
+    for light in (*look.main_button[:2], QColor(look.second), *badges):
+        assert _contrast(theme.ink(), QColor(light)) >= 4.5
+
+
+def test_only_the_space_cartoon_has_outlines(qapp):
+    for name in theme.THEMES:
+        theme.switch(qapp, name)
+        toon = name == "toon"
+        assert (theme.ink() is not None) is toon
+        assert (theme.outline().style() != Qt.NoPen) is toon
+        assert ("background: #" in browser.chip_style("completed")) is toon   # a solid badge
 
 
 @pytest.mark.parametrize("scheme, light", [(Qt.ColorScheme.Dark, True),

@@ -28,10 +28,26 @@ def pytest_configure(config):
 
 @pytest.fixture(autouse=True)
 def _no_wow_running(monkeypatch):
-    """Moment clips wait for WoW to close (clips.cut_moments): a WoW running on this computer
-    mustn't change what the tests do."""
+    """Moment clips wait for WoW to close (clips.cut_moments): a WoW (or WildStar) running on this
+    computer mustn't change what the tests do."""
     from linux_wow_recorder import clips
     monkeypatch.setattr(clips, "find_wow", lambda: None)
+    from linux_wow_recorder import wildstar
+    monkeypatch.setattr(wildstar, "find_game", lambda *_: None)
+    monkeypatch.setattr(wildstar, "find_data_dir", lambda: None)   # nor one installed on it
+
+
+@pytest.fixture(autouse=True)
+def _own_wildstar_files(monkeypatch, tmp_path_factory):
+    """Where WildStar's screen-share pick is kept: one place is in the real home folder. And the
+    list of folders its add-on was put in: a test's own."""
+    from pathlib import Path
+
+    from linux_wow_recorder import recorder, wildstar
+    folder = Path(tmp_path_factory.mktemp("wildstar"))
+    monkeypatch.setattr(recorder, "WILDSTAR_PICKS", (folder / "own" / "wildstar-pick",
+                                                     folder / "flatpak" / "wildstar-pick"))
+    monkeypatch.setattr(wildstar, "INSTALLED_IN", folder / "wildstar-addon.json")
 
 
 @pytest.fixture(autouse=True)
@@ -47,4 +63,4 @@ def _screen_sharing_works(monkeypatch):
 def _no_kwin(monkeypatch):
     """WoW's window as KWin sees it: not asked of this computer's KWin."""
     from linux_wow_recorder import detect
-    monkeypatch.setattr(detect, "_kwin_window", lambda pid: None)
+    monkeypatch.setattr(detect, "_kwin_window", lambda *_: None)

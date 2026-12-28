@@ -274,9 +274,11 @@ class Tray:
         self.in_session = view.service_running and bool(status.get("session_start"))
         if self.in_session:
             waiting = bool(status.get("cut_waiting"))
-            self.cut_action.setText("Clips get cut when this run ends" if waiting
+            at_close = state.game(status) == "WildStar"
+            self.cut_action.setText("Clips get cut when WildStar closes" if at_close
+                                    else "Clips get cut when this run ends" if waiting
                                     else "Cut the clips so far")
-            self.cut_action.setEnabled(not waiting)
+            self.cut_action.setEnabled(not waiting and not at_close)
         else:
             self.cut_action.setText("Cut waiting recordings now")
             busy = view.recording or status.get("state") == state.PROCESSING
@@ -306,7 +308,7 @@ class Tray:
         if last and self.last_end is not None and last["end"] != self.last_end:
             n = len(last.get("clips", []))
             self.tray.showMessage(APP_TITLE, f"{n} clip{'s' if n != 1 else ''} ready"
-                                  if n else "Session saved; no runs or raid pulls in it.",
+                                  if n else "Session saved; nothing to clip in it.",
                                   self.icons[model.IDLE])
         if last:
             self.last_end = last["end"]
@@ -366,14 +368,14 @@ class Tray:
     # ── Actions ──
 
     def toggle_pause(self):
-        """Asks the service to stop recording until WoW closes, or to record again."""
+        """Asks the service to stop recording until the game closes, or to record again."""
         paused = (self.status or {}).get("state") == state.PAUSED
         why = state.request_pause(not paused)
         if why:
             QMessageBox.warning(None, APP_TITLE, why)
             return
         self.tray.showMessage(APP_TITLE, "Recording again." if paused else
-                              "Paused until WoW closes. What was recorded so far is kept.",
+                              f"Paused until {state.game(self.status)} closes. What was recorded so far is kept.",
                               self.icons[model.IDLE])
 
     def toggle_monitor(self):
@@ -469,7 +471,7 @@ class Tray:
         if not (self.status and self.status.get("state") == state.RECORDING):
             return True
         answer = QMessageBox.question(
-            None, APP_TITLE, "WoW is being recorded. Stop the service anyway?\n\n"
+            None, APP_TITLE, f"{state.game(self.status)} is being recorded. Stop the service anyway?\n\n"
             "The recording so far is saved and cut after the next session.")
         return answer == QMessageBox.Yes
 
@@ -551,6 +553,7 @@ class Tray:
         self.settings_window.activateWindow()
 
     def _after_save(self):
+        theme.follow(QApplication.instance())   # the game may have changed
         self.check_release()   # turned on (or off) just now
         self.refresh(force=True)
         if self.clips_window is not None:

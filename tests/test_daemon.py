@@ -23,11 +23,11 @@ class FakeRecorder:
         self.capture = None
         self.picking = False   # the screen-share dialog waits after each start
         self.waiting = False
-        self.no_cover = self.covering = self.crashed = False
+        self.no_cover = self.cover_off = self.covering = self.crashed = False
 
     @property
     def uncovered(self):
-        return self.cfg.cover and self.running and not self.covering
+        return self.cfg.cover and not self.cover_off and self.running and not self.covering
 
     def cover_failed(self):
         return self.covering and self.crashed
@@ -41,7 +41,7 @@ class FakeRecorder:
         if not self.works:
             return False
         self.file, self.running = output, True
-        self.covering = self.cfg.cover and not self.no_cover
+        self.covering = self.cfg.cover and not self.no_cover and not self.cover_off
         self.waiting = self.picking and self.capture_mode == "portal"
         return True
 
@@ -82,10 +82,11 @@ class FakeRecorder:
 
 class FakeNotifier:
     def __init__(self):
-        self.sent = []
+        self.sent, self.texts = [], []
 
     def send(self, event, message, force=False):
         self.sent.append(event)
+        self.texts.append(message)
         return []
 
     def flush(self, timeout):
@@ -115,7 +116,7 @@ def make(tmp_path, monkeypatch):
         monkeypatch.setattr(daemon, "cleanup", lambda cfg: 0)
         monkeypatch.setattr(daemon, "stale_recordings", lambda cfg: stale)
         monkeypatch.setattr(daemon, "wow_alive", lambda pid: False)
-        monkeypatch.setattr(daemon, "wow_window", lambda pid: True)
+        monkeypatch.setattr(daemon, "wow_window", lambda *_: True)
         d = daemon.Daemon(cfg)
         d.recorder = FakeRecorder(cfg, works)
         d.notifier = FakeNotifier()
@@ -652,7 +653,7 @@ def test_waiting_for_a_pick_isnt_recording(make):
 def test_the_dialog_waits_for_wows_window(make, monkeypatch):
     d, clock, _ = make()
     shown = types.SimpleNamespace(now=False)
-    monkeypatch.setattr(daemon, "wow_window", lambda pid: shown.now)
+    monkeypatch.setattr(daemon, "wow_window", lambda *_: shown.now)
     d.start_session("Retail", "Wow.exe", pid=100)
     assert d.recorder.starts == 0 and "session_started" not in d.notifier.sent
     for _ in range(3):   # still loading: not a dead recorder
@@ -670,7 +671,7 @@ def test_the_dialog_waits_for_wows_window(make, monkeypatch):
 
 def test_the_dialog_opens_anyway_if_wows_window_isnt_seen(make, monkeypatch):
     d, clock, _ = make()
-    monkeypatch.setattr(daemon, "wow_window", lambda pid: False)
+    monkeypatch.setattr(daemon, "wow_window", lambda *_: False)
     d.start_session("Retail", "Wow.exe", pid=100)
     clock.now += daemon.WINDOW_WAIT
     d.check_session(100)
@@ -680,7 +681,7 @@ def test_the_dialog_opens_anyway_if_wows_window_isnt_seen(make, monkeypatch):
 def test_a_monitor_doesnt_wait_for_wows_window(make, monkeypatch):
     d, _, _ = make()
     d.cfg.capture = "DP-2"
-    monkeypatch.setattr(daemon, "wow_window", lambda pid: False)
+    monkeypatch.setattr(daemon, "wow_window", lambda *_: False)
     d.start_session("Retail", "Wow.exe", pid=100)
     assert d.recorder.starts == 1
 
@@ -689,7 +690,7 @@ def test_a_restarted_wow_isnt_recording_while_its_window_loads(make, monkeypatch
     d, clock, _ = make()
     d.start_session("Retail", "Wow.exe", pid=100)
     shown = types.SimpleNamespace(now=False)
-    monkeypatch.setattr(daemon, "wow_window", lambda pid: shown.now)
+    monkeypatch.setattr(daemon, "wow_window", lambda *_: shown.now)
     d.check_session(200)   # closed and started again between two polls
     assert d.recorder.starts == 1 and d.status.data["state"] != state.RECORDING
     shown.now = True
@@ -709,7 +710,7 @@ def test_the_window_closed_warning_goes_once_the_window_waited_for_records(make,
     d.check_session(100)
     assert "window closed" in d.status.data["problem"]
     shown = types.SimpleNamespace(now=False)
-    monkeypatch.setattr(daemon, "wow_window", lambda pid: shown.now)
+    monkeypatch.setattr(daemon, "wow_window", lambda *_: shown.now)
     clock.now += daemon.CAPTURE_RETRY
     d.check_session(100)
     shown.now = True
@@ -1226,3 +1227,36 @@ def test_the_cover_is_dropped_when_the_recorder_keeps_dying(make):
         d.recorder.running = False
         d.check_session(100)
         assert d.recorder.no_cover == dropped
+
+
+def test_messages_never_name_players(make, tmp_path):
+    from linux_wow_recorder.addon import Note
+    from linux_wow_recorder.clips import SessionResult
+    from linux_wow_recorder.combatlog import Moment, find_moments, group_moments
+    d, _, _ = make()
+    whats = [("mark", "Saved moment"), ("achievement", "Achievement: Explorer"),
+             ("quest", "Quest: The End"), ("mount", "New mount: Invincible"), ("loot", "Loot: Sword")]
+    notes = [Note(100.0, "duel", 90.0, "Duel won against Rival"),
+             Note(110.0, "duel", 105.0, "Duel won against Other"),
+             Note(1000.0, "duel", 1000.0, "Duel lost to Rival")]
+    notes += [Note(2000.0 + 1000 * i, kind, 2000.0 + 1000 * i, what)
+              for i, (kind, what) in enumerate(whats)]
+    runs = find_moments([], [n.kind for n in notes], runs=[], notes=notes)
+    runs += group_moments([Moment("death", 9000.0, "Death", who="Myself-Realm-US")], 30)
+    assert "Rival" in runs[0].name                         # its file's name keeps it: that's local
+    rec = tmp_path / "2026-12-27_18-06-01.mkv"
+    d.report([SessionResult(rec, [(r, tmp_path / f"{r.name}.mp4") for r in runs]),
+              SessionResult(rec, [(runs[0], tmp_path / f"{runs[0].name}.mp4")],
+                            "clip_failed", f"A moment from `{rec.name}` couldn't be cut.")])
+    text = "\n".join(d.notifier.texts)
+    assert d.notifier.sent == ["clips_ready", "clip_failed"]
+    assert "• Duel won\n" in text and "• Duel lost\n" in text and "• Death · 1 death" not in text
+    assert all(what in text for _, what in whats)
+    assert not any(name in text for name in ("Rival", "Other", "Myself", "Realm"))
+
+
+def test_a_failed_hooks_message_has_none_of_its_output(make, tmp_path):
+    d, _, _ = make()
+    d.cfg.after_clips = "sh -c 'echo $1; exit 1' sh"
+    d.run_hook([tmp_path / "Duel won against Rival.mp4"])
+    assert d.notifier.sent == ["hook_failed"] and "Rival" not in d.notifier.texts[0]

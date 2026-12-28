@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Addon Name="FightNotes" Version="0.3.0" APIVersion="16" Author="Visner-org" Description="Notes your fights, deaths and milestones with the time, so Linux WoW Recorder can clip them.">
+    <Script Name="FightNotes.lua"/>
+</Addon>
