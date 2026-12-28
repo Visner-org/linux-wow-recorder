@@ -1726,6 +1726,7 @@ def test_wizard_for_wildstar(qtbot, no_config, fake_recorder, tmp_path, data_dir
     assert wildstar.addon_status(data_dir) == addon.INSTALLED
     w.write()
     saved = config.load()
+    monkeypatch.setattr(config.shutil, "which", lambda name: f"/usr/bin/{name}")   # also without ffmpeg here
     assert saved.wildstar_only and saved.wildstar_dir == data_dir and config.problems(saved) == []
     assert not theme.SETTINGS_FILE.exists() or theme._picked() is None
 

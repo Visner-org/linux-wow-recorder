@@ -306,6 +306,7 @@ def test_setup_for_wildstar_alone(run, tmp_path, monkeypatch):
     assert code == 0 and saved.wildstar_only and saved.wildstar_dir == data_dir
     assert wildstar.addon_status(data_dir) == addon.INSTALLED
     assert "ombat log" not in out and "WildStar runs" in out and "or WildStar" not in out
+    monkeypatch.setattr(config.shutil, "which", lambda name: f"/usr/bin/{name}")   # also without ffmpeg here
     assert config.problems(saved) == []
 
 
