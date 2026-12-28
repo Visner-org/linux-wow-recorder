@@ -1,13 +1,17 @@
 # Linux WoW Recorder
 
-Records your World of Warcraft sessions on Linux and cuts one clip per dungeon run and per raid
-boss pull, using WoW's combat log. Each clip comes with its boss pulls, deaths and lusts.
+Records World of Warcraft and WildStar on Linux, and cuts the clips for you.
+
+- **World of Warcraft:** one clip per dungeon run and per raid boss pull, with the boss pulls,
+  deaths and lusts marked.
+- **WildStar:** one clip per fight and per dungeon, with your deaths marked. See [WildStar](#wildstar).
 
 **Everything stays on your computer.** No account, no telemetry. See [Privacy](#privacy).
 
 ![The clip browser: Mythic+ clips with their results, and a run's timeline of boss pulls, deaths and lusts](docs/screenshot.png)
 
-**New in 2.0:** it can record [WildStar](#wildstar) too, or only WildStar, and there's a new theme, Cosmic Toon.
+**New in 2.0:** it asks which game you play and can record [WildStar](#wildstar) too, or only WildStar.
+There's also a new theme, Cosmic Toon. If you use it for WoW, nothing changes unless you turn WildStar on.
 Older changes: [Releases](../../releases).
 
 **Docs:** [user guide](docs/user-guide.md) · [reference](docs/reference.md) ·
@@ -15,21 +19,22 @@ Older changes: [Releases](../../releases).
 
 ## What it does
 
-- **Notices WoW by itself**, however you launch it (Lutris, Heroic, Bottles, Steam/Proton, Wine),
+- **Notices the game by itself**, however you launch it (Lutris, Heroic, Bottles, Steam/Proton, Wine),
   and records with [gpu-screen-recorder](https://git.dec05eba.com/gpu-screen-recorder/about/).
 - **Cuts the clips itself**: each Mythic+ key a minute or two after it ends, each dungeon
   without a key and each raid boss pull when WoW closes. No re-encoding, so it takes seconds.
   Full recordings are deleted after 3 days.
-- **Only WoW's sound** by default, so Discord and music stay out.
-- **Only WoW's window** if you like, so notifications stay out.
+- **Only the game's sound** by default, so Discord and music stay out.
+- **Only the game's window** if you like, so notifications stay out.
 - **Clip browser** with a timeline of pulls, deaths, lusts and casts, the enemies' casts too,
-  and what killed whom; highlights, drawing on a frame, **Hide chat** (a copy with your chat
+  and what killed whom (casts and killers: WoW only); highlights, drawing on a frame, **Hide chat** (a copy with your chat
   blacked out), two clips side by side, and a YouTube description with chapters.
 - **Discord or Fluxer messages** (optional) when clips are ready or something goes wrong.
-- Retail, Classic, PTR and beta. Runs as you, never as root.
-- **WildStar too**, or only WildStar: setup asks which you play ([below](#wildstar)).
+- WoW: Retail, Classic, PTR and beta. Runs as you, never as root.
 
 ## WildStar
+
+![Setup asks which game you play: World of Warcraft, WildStar or both](docs/setup-game.png)
 
 Setup asks which game you play: World of Warcraft, WildStar or both. For WildStar it finds the
 game's folder and installs a small add-on. You get a clip of each fight, with your deaths marked,
@@ -49,7 +54,7 @@ missing or wrong, click **Dungeon missing or wrong? Tell us**.
 - Logs stay on your computer, with your names, IPs and webhook links already blanked out.
   **Make a report file** writes a copy you can share yourself; nothing is sent.
 - The YouTube button only opens youtube.com/upload in your browser. You do the upload.
-- WoW's chat is in your clips. Turn on **Cover chat while recording**, or use **Hide chat**
+- The game's chat is in your clips. Turn on **Cover chat while recording**, or use **Hide chat**
   before sharing.
 
 Check it yourself: `grep -rn urlopen src/` finds the only two places that connect,
@@ -60,9 +65,10 @@ Check it yourself: `grep -rn urlopen src/` finds the only two places that connec
 
 - Linux with systemd, on X11 or Wayland; Python 3.11+
 - gpu-screen-recorder (distro package or Flatpak) and ffmpeg
-- **Combat logging on in WoW** (`/combatlog`, or an auto-logging addon) with *Advanced Combat
+- For WoW: **combat logging on** (`/combatlog`, or an auto-logging addon) with *Advanced Combat
   Logging* on. Without a log a session is recorded but not cut. There's also an
   [optional addon](docs/user-guide.md#the-wow-addon).
+- For WildStar: the Fight Notes add-on, which setup installs for you
 
 ## Install
 
@@ -107,9 +113,9 @@ Per-distro notes, the Steam Deck and running without the desktop app:
 
 ## Setting it up
 
-Open **Linux WoW Recorder** from the app menu. The first time, it asks for your combat log
-folder, an output folder (a few GB per hour), what to record and which sound, and optional
-webhooks. Then record a 5-second test and save. It records while the app is open; Settings >
+Open **Linux WoW Recorder** from the app menu. The first time, it asks which game you
+play, the game's folder, an output folder (a few GB per hour), what to record and which sound, and
+optional webhooks. Then record a 5-second test and save. It records while the app is open; Settings >
 Advanced can start it at login instead.
 
 Stock GNOME needs the
