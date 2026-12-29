@@ -326,7 +326,7 @@ def _wildstar_notes(cfg, span: tuple[float, float] | None) -> tuple[list[str], s
 def write_report(folder: Path, config_path: Path | None = None, wildstar: bool = False,
                  span: tuple[float, float] | None = None) -> Path:
     """Writes linux-wow-recorder-report-<date>.txt into folder and returns its path. Nothing is
-    sent anywhere. wildstar: with the Fight Notes of the WildStar session at span (its start and end;
+    sent anywhere. wildstar: with the Journey notes of the WildStar session at span (its start and end;
     None: the last one), and without the names and folders the logs and settings may have."""
     from . import config, state
     config_path = config_path or CONFIG_FILE
@@ -355,7 +355,7 @@ def write_report(folder: Path, config_path: Path | None = None, wildstar: bool =
     if wildstar:
         parts[4:4] = WILDSTAR_REPORT
         notes, names = _wildstar_notes(cfg, span) if cfg else (["(no config)"], names)
-        parts += ["", "== WildStar's Fight Notes (minutes:seconds from the start) ==", *notes]
+        parts += ["", "== WildStar's Journey notes (minutes:seconds from the start) ==", *notes]
     for title, path, lines in (
         ("Service log (recorder.log)", LOG_DIR / "recorder.log", 400),
         ("Desktop app log (app.log)", LOG_DIR / "app.log", 150),

@@ -89,7 +89,7 @@ def ask_webhooks(current: list[str]) -> list[str]:
 
 def ask_wildstar(wild: dict):
     """WildStar's folder, found or asked for, and the add-on its clips need."""
-    print("\n   WildStar: its clips are cut by what a small add-on, Fight Notes, writes down.")
+    print("\n   WildStar: its clips are cut by what a small add-on, Journey, writes down.")
     current = Path(wild["data_dir"]).expanduser() if wild["data_dir"] else None
     folder = current if wildstar.is_data_dir(current) else wildstar.find_data_dir()
     while folder is None:
@@ -357,7 +357,7 @@ ADDON_STATUS = {addon.INSTALLED: "installed",
                 addon.MISSING: "not installed (install-addon)",
                 addon.NO_WOW: "no WoW folder found",
                 wildstar.NO_GAME: "no WildStar folder found",
-                wildstar.CLASH: "another add-on named FightNotes is there"}
+                wildstar.CLASH: "another add-on named Journey is there"}
 
 
 def cmd_install_addon(args) -> int:
@@ -382,7 +382,7 @@ def install_wildstar_addon(cfg: config.Config) -> int:
     if why := wildstar.install_addon(folder):
         print(why)
         return 1
-    print(f"Fight Notes add-on installed in {folder / 'Addons'}. "
+    print(f"Journey add-on installed in {folder / 'Addons'}. "
           "/reloadui or restart WildStar to load it.")
     if not cfg.wildstar or not cfg.wildstar_dir:
         print(f"To record WildStar, set this under [wildstar] in {CONFIG_FILE}, then restart the "

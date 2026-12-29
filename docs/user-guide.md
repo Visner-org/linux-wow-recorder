@@ -66,7 +66,7 @@ And in WoW:
 ### Nobara or Fedora (RPM)
 
 ```bash
-sudo dnf install ./linux-wow-recorder-2.0.3-1.fc44.noarch.rpm
+sudo dnf install ./linux-wow-recorder-2.0.4-1.fc44.noarch.rpm
 ```
 
 This brings in ffmpeg and Qt, and on Nobara gpu-screen-recorder. Open **Linux WoW Recorder**
@@ -107,7 +107,7 @@ For Ubuntu 25.10+ (26.04 tested) and Debian 13. Download the `.deb` from
 [Releases](https://github.com/Visner-org/linux-wow-recorder/releases), then:
 
 ```bash
-sudo apt install ./linux-wow-recorder_2.0.3-1_all.deb
+sudo apt install ./linux-wow-recorder_2.0.4-1_all.deb
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 flatpak install --user flathub com.dec05eba.gpu_screen_recorder
 ```
@@ -595,7 +595,7 @@ Settings > **Game and capture**.
 1. It looks for WildStar's data folder. If it isn't found, start WildStar once and click **Find it**, or
    pick the folder yourself. It ends in `AppData/Roaming/NCSOFT/WildStar`, inside WildStar's Wine
    prefix.
-2. Click **Install add-on** for Fight Notes, or say yes when it asks. Without it there are no clips. If
+2. Click **Install add-on** for Journey, or say yes when it asks. Without it there are no clips. If
    WildStar is open, type `/reloadui` in it.
 
 Without the desktop app, `linux-wow-recorder setup` does the same.

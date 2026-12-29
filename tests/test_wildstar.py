@@ -169,8 +169,8 @@ def test_players_nearby_in_old_notes_and_zones_without_a_name():
 
 @pytest.mark.skipif(not LUA, reason="needs luajit or lua")
 def test_the_addon_in_a_pretend_game(tmp_path):
-    out = subprocess.run([LUA, str(Path(__file__).parent / "fixtures" / "fight_notes.lua"),
-                          str(wildstar.ADDON_SOURCE / "FightNotes.lua")],
+    out = subprocess.run([LUA, str(Path(__file__).parent / "fixtures" / "journey.lua"),
+                          str(wildstar.ADDON_SOURCE / "Journey.lua")],
                          capture_output=True, text=True)
     assert out.returncode == 0 and "ALL OK" in out.stdout, out.stderr
     lines = [l for l in out.stdout.splitlines() if l[:10].isdigit() and l.count(";") == 2]
@@ -224,8 +224,8 @@ def test_addon_install_update_and_remove(data_dir, tmp_path):
     assert wildstar.addon_status(data_dir) == addon.MISSING
     assert wildstar.install_addon(data_dir) is None
     assert wildstar.addon_status(data_dir) == addon.INSTALLED
-    installed = data_dir / "Addons" / "FightNotes"
-    assert {f.name for f in installed.iterdir()} == {"toc.xml", "FightNotes.lua"}
+    installed = data_dir / "Addons" / "Journey"
+    assert {f.name for f in installed.iterdir()} == {"toc.xml", "Journey.lua"}
 
     set_version(data_dir, "0.2.1")
     assert wildstar.addon_status(data_dir) == addon.OLD
@@ -375,7 +375,7 @@ def test_without_its_folder_or_notes(tmp_path, data_dir, monkeypatch):
     assert result.problem == "clip_failed" and rec.exists() and clips.is_wildstar(rec)
     notes_file.unlink()
     [result] = clips.process_pending(cfg, wait=False)
-    assert result.problem == "no_combat_log" and "Fight Notes" in result.detail
+    assert result.problem == "no_combat_log" and "Journey" in result.detail
     assert clips.is_wildstar(cfg.processed_dir / rec.name) and not rec.exists()
 
 
@@ -698,6 +698,42 @@ def test_reloading_the_ui_in_a_dungeon_doesnt_split_it():
     assert (run.start, run.end) == (1000000100, 1000000300)
 
 
+# Protogames Academy, alone, 2026-12-28: a loading screen after each death, and no "match" notes.
+ACADEMY = [
+    "1000000000;load;0.2.3", "1000000001;zone;300 Sylvan Glade",
+    "1000000012;world;changed", "1000000013;zone;4509 Protogames Academy",
+    "1000000014;event-start;Protogames Academy", "1000000047;zone;4651 Basic Confrontation Zone",
+    "1000000084;foe;Invulnotron id 1 type NonPlayer rank 5 level 10 health 9000", "1000000084;start;fight 1",
+    "1000000151;death;Me (me)", "1000000151;foe-end;Invulnotron id 1 alive", "1000000151;end;fight 1 hits 0 damage 0",
+    "1000000159;world;changed", "1000000162;event-start;Protogames Academy",
+    "1000002119;foe;Invulnotron id 2 type NonPlayer rank 5 level 10 health 9000", "1000002119;start;fight 2",
+    "1000002186;death;Me (me)", "1000002186;foe-end;Invulnotron id 2 alive", "1000002186;end;fight 2 hits 0 damage 0",
+    "1000002195;world;changed", "1000002197;event-start;Protogames Academy",
+    "1000003000;world;changed", "1000003005;zone;300 Sylvan Glade",
+]
+
+
+@pytest.mark.parametrize("matched", [False, True])
+def test_dying_in_a_dungeon_doesnt_split_it(matched):
+    lines = [*ACADEMY[:3], *["1000000012;match;entered"] * matched, *ACADEMY[3:]]
+    [run] = wildstar.find_dungeons(notes(*lines), 0, 2e9)
+    assert (run.name, run.start, run.end) == ("Protogames Academy", 1000000012, 1000003000)
+    assert [d.time for d in run.deaths] == [1000000151, 1000002186]
+    assert [(e.name, e.killed) for e in run.encounters] == [("Invulnotron", False)] * 2
+
+
+@pytest.mark.parametrize("there, names", [
+    (["1000002197;event-start;Skullcano"], ["Protogames Academy", "Skullcano"]),   # another dungeon
+    (["1000002197;zone;300 Sylvan Glade", "1000002230;world;changed",              # out, and in again
+      "1000002232;event-start;Protogames Academy"], ["Protogames Academy"] * 2),
+    (["1000002270;event-start;Protogames Academy"], ["Protogames Academy"])])      # told too late
+def test_leaving_a_dungeon_still_ends_it(there, names):
+    fight = ["1000002300;foe;Foe id 3 type NonPlayer rank 1 level 10 health 10", "1000002300;start;fight 3",
+             "1000002310;end;fight 3 hits 1 damage 1"]
+    runs = wildstar.find_dungeons(notes(*ACADEMY[:19], *there, *fight, *ACADEMY[20:]), 0, 2e9)
+    assert [r.name for r in runs] == names and runs[0].end == 1000002195
+
+
 def test_a_wrong_dungeon_never_costs_a_fight(tmp_path, data_dir, monkeypatch):
     """Whatever the dungeon part does, every fight is cut."""
     moved = [f"{int(l.split(';', 1)[0]) + T - 1000000100};{l.split(';', 1)[1]}" for l in DUNGEON]
@@ -778,7 +814,7 @@ def test_a_report_names_nobody(tmp_path, data_dir, monkeypatch):
     for kept in ("Stormtalon's Lair", "Stormtalon id 3", "match", "entered", "<you>", "rank 5"):
         assert kept in text, kept
     assert "Taken out: your characters' names" in text
-    assert "Fight Notes (min" not in logs.write_report(tmp_path / "r2", path).read_text()
+    assert "Journey notes (min" not in logs.write_report(tmp_path / "r2", path).read_text()
 
 
 @pytest.mark.parametrize("change", [
@@ -868,3 +904,17 @@ def test_the_report_command_can_have_them(tmp_path, monkeypatch, capsys):
         cli.main()
     assert not done.value.code
     assert asked[0]["wildstar"] is True and "github.com" in capsys.readouterr().out
+
+
+def test_the_addon_under_its_old_name(tmp_path):
+    data_dir = tmp_path / "WildStar"
+    old = data_dir / "Addons" / "FightNotes"
+    old.mkdir(parents=True)
+    (old / "toc.xml").write_text('<Addon Name="FightNotes" Version="0.3.0" Author="Visner-org"/>')
+    saved = wildstar.notes_dir(data_dir) / "acct" / "FightNotes_0_Acct.xml"
+    saved.parent.mkdir(parents=True)
+    saved.write_text('<Document><N V="1798422800;zone;5 Here"/></Document>')
+    assert wildstar.addon_status(data_dir) == addon.OLD
+    wildstar.refresh_addon(data_dir)
+    assert not old.exists() and wildstar.addon_status(data_dir) == addon.INSTALLED
+    assert wildstar.read_notes(data_dir)[0]

@@ -1,5 +1,5 @@
 """WildStar (when [wildstar] is enabled): finds the running game and its data folder, installs the
-Fight Notes add-on (addon/FightNotes), and turns what that wrote down into clips. WildStar writes
+Journey add-on (addon/Journey), and turns what that wrote down into clips. WildStar writes
 no combat log; it saves an add-on's notes at logout or /reloadui, so its recordings are cut once
 the game is closed."""
 
@@ -21,7 +21,8 @@ from .detect import _args
 log = logging.getLogger(__name__)
 
 NAME = "WildStar"          # the game's name, its window's title and its sound's
-ADDON = "FightNotes"
+ADDON = "Journey"
+OLD_ADDON = "FightNotes"   # its name up to 2.0.4: taken out, its saved notes still read
 ADDON_SOURCE = Path(__file__).parent / "addon" / ADDON
 NOTES_FILE = f"{ADDON}_0_Acct.xml"
 # addon_status, besides addon.py's: the data folder isn't set, or isn't WildStar's.
@@ -176,10 +177,23 @@ def addon_status(data_dir: Path | None) -> str:
     folder = data_dir / "Addons" / ADDON
     installed = addon_version(folder)
     if installed is None:
-        return MISSING
+        return OLD if _old_addon(data_dir) else MISSING
     if _toc(folder, "Author") not in AUTHORS:
         return CLASH
     return OLD if installed < (addon_version(ADDON_SOURCE) or ()) else INSTALLED
+
+
+def _old_addon(data_dir: Path) -> Path | None:
+    """Our add-on under its old name, if it's still there."""
+    folder = data_dir / "Addons" / OLD_ADDON
+    return folder if _toc(folder, "Author") in AUTHORS else None
+
+
+def _delete(folder: Path):
+    if folder.is_symlink():
+        folder.unlink()
+    else:
+        shutil.rmtree(folder)
 
 
 def installed_in() -> list[Path]:
@@ -196,8 +210,6 @@ def install_addon(data_dir: Path | None) -> str | None:
     now = addon_status(data_dir)
     if now == NO_GAME:
         return "That isn't WildStar's data folder (…/AppData/Roaming/NCSOFT/WildStar)."
-    if now == INSTALLED:
-        return None
     if now == CLASH:
         return f"The add-on wasn't installed: {CLASH_TEXT}"
     target = data_dir / "Addons" / ADDON
@@ -205,30 +217,35 @@ def install_addon(data_dir: Path | None) -> str | None:
         INSTALLED_IN.parent.mkdir(parents=True, exist_ok=True)
         INSTALLED_IN.write_text(json.dumps(
             [str(p) for p in dict.fromkeys([*installed_in(), data_dir])]))
-        target.parent.mkdir(exist_ok=True)
-        shutil.copytree(ADDON_SOURCE, target, dirs_exist_ok=True)
+        if now != INSTALLED:
+            target.parent.mkdir(exist_ok=True)
+            shutil.copytree(ADDON_SOURCE, target, dirs_exist_ok=True)
+            log.info(f"WildStar add-on installed in {target}; /reloadui in WildStar loads it.")
+        if old := _old_addon(data_dir):   # both together would note everything twice
+            _delete(old)
     except OSError as e:
         return f"Couldn't copy the add-on into {target.parent}: {e}"
-    log.info(f"WildStar add-on installed in {target}; /reloadui in WildStar loads it.")
     return None
 
 
 def refresh_addon(data_dir: Path | None):
     """Updates the installed add-on if this version of the app has a newer one."""
-    if addon_status(data_dir) == OLD and (why := install_addon(data_dir)):
+    status = addon_status(data_dir)
+    if (status == OLD or status == INSTALLED and _old_addon(data_dir)) and (why := install_addon(data_dir)):
         log.warning(why)
 
 
 def remove_addon(data_dir: Path | None) -> Path | None:
     """Removes the add-on (not what it saved), if it's ours. Returns the folder it was in."""
-    target = data_dir / "Addons" / ADDON if data_dir else None
-    if target is None or _toc(target, "Author") not in AUTHORS:
+    if data_dir is None:
         return None
-    if target.is_symlink():
-        target.unlink()
-    else:
-        shutil.rmtree(target)
-    return target
+    removed = None
+    for name in (OLD_ADDON, ADDON):
+        target = data_dir / "Addons" / name
+        if _toc(target, "Author") in AUTHORS:
+            _delete(target)
+            removed = target
+    return removed
 
 
 # ── Its notes ──
@@ -238,13 +255,14 @@ def read_notes(data_dir: Path) -> tuple[list[Note], bool]:
     within the same second keep their order."""
     notes: dict[Note, None] = {}
     all_read = True
-    for f in sorted(notes_dir(data_dir).glob(f"*/{NOTES_FILE}")):
+    for f in sorted(f for name in (ADDON, OLD_ADDON)
+                    for f in notes_dir(data_dir).glob(f"*/{name}_0_Acct.xml")):
         try:
             values = [n.get("V", "") for n in ET.parse(f).iter("N")]
         except (OSError, ET.ParseError, ValueError, LookupError) as e:   # the last: its encoding
             # Without the path: its folder is named for the account.
             why = e.strerror if isinstance(e, OSError) else e
-            log.warning(f"Couldn't read a Fight Notes file: {why}")
+            log.warning(f"Couldn't read a Journey notes file: {why}")
             all_read = False
             continue
         for value in values:
@@ -402,10 +420,21 @@ def _rest(notes: list[Note], i: int) -> list[Note]:
     return notes[i:]
 
 
+def _comes_back(rest: list[Note], j: int, names: set[tuple[str, str]]) -> bool:
+    """Whether the loading screen at rest[j] leads back into the place it left, one of names: the
+    game shows one when you come back to life in a dungeon."""
+    for t, kind, text in rest[j + 1:]:
+        if kind == "world" or t - rest[j][0] > ENTER:
+            return False
+        if known(_place(kind, text)) in names:
+            return True
+    return False
+
+
 def _stays(notes: list[Note]) -> list[tuple[float, float, float]]:
     """(start, entered, end) of each stay in a dungeon or match: start is the loading screen before
     it, entered the note that told it. One with no "match exited" ends at the next
-    loading screen, or the last thing noted."""
+    loading screen that leads somewhere else, or the last thing noted."""
     stays: list[tuple[float, float, float]] = []
     unended = False          # nothing said where the last stay ended
     loaded = float("-inf")   # the last loading screen
@@ -421,8 +450,15 @@ def _stays(notes: list[Note]) -> list[tuple[float, float, float]]:
         if entered:
             again = next((j for j, n in enumerate(rest) if n[1:] == ("match", "entered")), len(rest))
             rest = rest[:again]
-        left = [n[0] for n in rest if entered and n[1:] == ("match", "exited")] or \
-            [n[0] for n in rest if n[1] == "world" and n[0] - t > (ENTER if entered else 0)]
+        left = [n[0] for n in rest if entered and n[1:] == ("match", "exited")]
+        if not left:
+            names = {known(_place(kind, text))}
+            for j, n in enumerate(rest):
+                names.add(known(_place(*n[1:])))
+                if n[1] == "world" and n[0] - t > (ENTER if entered else 0) and \
+                        not _comes_back(rest, j, names - {None}):
+                    left = [n[0]]
+                    break
         start, inside = loaded if t - loaded <= ENTER else t, t
         # "entered" again in the same stay (after a /reloadui, say) goes on with it.
         if stays and (start < stays[-1][2] or unended and start - stays[-1][2] <= RELOAD):

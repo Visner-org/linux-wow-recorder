@@ -656,7 +656,7 @@ class SettingsWindow(theme.Themed, QDialog):
         self.wildstar_fights.setCurrentIndex(
             max(0, self.wildstar_fights.findData(self.data["wildstar"]["fights"])))
         form.addRow("Fight clips", self.wildstar_fights)
-        form.addRow("Fight Notes", _field(buttons, _hint(
+        form.addRow("Journey add-on", _field(buttons, _hint(
             "A small add-on for WildStar. It writes down your fights and deaths, and the clips are "
             "cut by that when WildStar closes.")))
         more = QLabel(f'<a href="{REPO_URL}/blob/main/docs/user-guide.md#wildstar">'
@@ -691,7 +691,7 @@ class SettingsWindow(theme.Themed, QDialog):
                                     "WildStar and try again, or pick the folder yourself.")
 
     def show_wildstar_addon(self):
-        """The Fight Notes add-on's state, for the data folder as typed."""
+        """The Journey add-on's state, for the data folder as typed."""
         now = wildstar.addon_status(self.wildstar_folder())
         self.wildstar_button.setText("Update add-on" if now == addon.OLD else "Install add-on")
         self.wildstar_button.setEnabled(now in (addon.MISSING, addon.OLD))
@@ -701,15 +701,15 @@ class SettingsWindow(theme.Themed, QDialog):
             addon.OLD: "An older version is installed.",
             addon.MISSING: "Not installed: no clips without it.",
             wildstar.NO_GAME: "Set WildStar's folder first.",
-            wildstar.CLASH: "Another add-on named FightNotes is there; it's left alone.",
+            wildstar.CLASH: "Another add-on named Journey is there; it's left alone.",
         }[now])
 
     def offer_wildstar_addon(self):
         """Going on (or saving) without the add-on would mean no clips: asks once more."""
         if self.game in (config.WILDSTAR, config.BOTH) \
                 and wildstar.addon_status(self.wildstar_folder()) == addon.MISSING \
-                and QMessageBox.question(self, APP_TITLE, "WildStar gets no clips without the Fight "
-                                         "Notes add-on. Install it now?") == QMessageBox.Yes:
+                and QMessageBox.question(self, APP_TITLE, "WildStar gets no clips without the Journey "
+                                         "add-on. Install it now?") == QMessageBox.Yes:
             self.install_wildstar_addon()
 
     def install_wildstar_addon(self):

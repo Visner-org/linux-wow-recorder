@@ -642,14 +642,14 @@ def _process_wildstar(cfg: Config, src: Path, rec_start: float, rec_end: float,
     covered = any(rec_start <= t <= rec_end for t, _, _ in notes)
     if not covered and not all_read:   # half-written, or its drive has trouble
         result.problem = "clip_failed"
-        result.detail = (f"`{src.name}` can't be cut yet: WildStar's Fight Notes couldn't be read. "
+        result.detail = (f"`{src.name}` can't be cut yet: WildStar's Journey notes couldn't be read. "
                          "Trying again later.")
         return result
     if not covered:
         # As without a combat log: nothing to cut by, now or later.
         _move_done(cfg, src, {**session_details(rec_start, rec_end, [], src), "game": wildstar.NAME})
         result.problem = "no_combat_log"
-        result.detail = (f"No Fight Notes cover `{src.name}`. Is the add-on on in WildStar? "
+        result.detail = (f"No Journey notes cover `{src.name}`. Is the add-on on in WildStar? "
                          f"{_kept_for(cfg)}")
         return result
     try:

@@ -1725,7 +1725,7 @@ def test_wizard_for_wildstar(qtbot, no_config, fake_recorder, tmp_path, data_dir
     assert w.wildstar_button.isVisibleTo(w) and w.wildstar_button.text() == "Install add-on"
     assert not w.log_dir.isVisibleTo(w)
     w.next_button.click()                                         # no combat log folder needed
-    assert w.stack.currentIndex() == 2 and len(asked) == 1 and "Fight Notes" in asked[0]
+    assert w.stack.currentIndex() == 2 and len(asked) == 1 and "Journey" in asked[0]
     assert wildstar.addon_status(data_dir) == addon.INSTALLED
     w.write()
     saved = config.load()
@@ -1912,7 +1912,7 @@ def test_tell_us_makes_the_file_and_opens_the_page(qtbot, wild_cfg, tmp_path, mo
     answer[0] = QMessageBox.Yes
     tellus.tell_us(None)
     [made] = (tmp_path / "Documents").iterdir()
-    assert made.name in told[0] and "Fight Notes" in made.read_text()
+    assert made.name in told[0] and "Journey" in made.read_text()
     assert opened[0].startswith("file:") and opened[1].endswith("/issues")
     w = browser.ClipBrowser()
     qtbot.addWidget(w)

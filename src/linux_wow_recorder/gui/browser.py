@@ -39,7 +39,7 @@ WILDSTAR_COLUMNS = ["Date", "What", "", "Where", "Length", "Deaths", "Kept"]
 # WildStar's views: the search box's text, and what an empty list says.
 WILDSTAR_VIEWS = {
     model.FIGHTS: ("Search fights and zones",
-                   "Fights show up here once WildStar closes. They need the Fight Notes add-on."),
+                   "Fights show up here once WildStar closes. They need the Journey add-on."),
     model.DEATHS: ("Search deaths and zones",
                    "Fights you died in show up here once WildStar closes."),
     model.DUNGEONS: ("Search dungeons",

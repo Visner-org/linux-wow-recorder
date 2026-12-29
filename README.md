@@ -43,7 +43,7 @@ and one of each whole dungeon, when WildStar closes: that's when the game saves 
 Already set up? It's the first thing in **Settings**. More in the
 [user guide](docs/user-guide.md#wildstar).
 
-It's new: tried on one PC, with ordinary fights. Nobody has recorded a dungeon with it yet. If one is
+It's new: tried on one PC, with ordinary fights, one expedition and one dungeon. If a dungeon is
 missing or wrong, click **Dungeon missing or wrong? Tell us**.
 
 ## Privacy
@@ -68,7 +68,7 @@ Check it yourself: `grep -rn urlopen src/` finds the only two places that connec
 - For WoW: **combat logging on** (`/combatlog`, or an auto-logging addon) with *Advanced Combat
   Logging* on. Without a log a session is recorded but not cut. There's also an
   [optional addon](docs/user-guide.md#the-wow-addon).
-- For WildStar: the Fight Notes add-on, which setup installs for you
+- For WildStar: the Journey add-on, which setup installs for you
 
 ## Install
 
@@ -78,7 +78,7 @@ recorded on a real PC yet. If you try one, please say how it went in an issue.
 **Nobara, Fedora 44:** download the `.rpm` from [Releases](../../releases), then
 
 ```bash
-sudo dnf install ./linux-wow-recorder-2.0.3-1.fc44.noarch.rpm
+sudo dnf install ./linux-wow-recorder-2.0.5-1.fc44.noarch.rpm
 ```
 
 On plain Fedora, also install the gpu-screen-recorder Flatpak (below).
@@ -86,7 +86,7 @@ On plain Fedora, also install the gpu-screen-recorder Flatpak (below).
 **Ubuntu 25.10+, Debian 13:** download the `.deb` from [Releases](../../releases), then
 
 ```bash
-sudo apt install ./linux-wow-recorder_2.0.3-1_all.deb
+sudo apt install ./linux-wow-recorder_2.0.5-1_all.deb
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 flatpak install --user flathub com.dec05eba.gpu_screen_recorder
 ```

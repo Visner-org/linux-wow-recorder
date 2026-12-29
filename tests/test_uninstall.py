@@ -54,7 +54,7 @@ def test_uninstall_takes_wildstars_addon_and_leaves_its_notes(tmp_path, unit):
     cfg.wildstar_dir = tmp_path / "WildStar"
     (cfg.wildstar_dir / "AddonSaveData").mkdir(parents=True)
     wildstar.install_addon(cfg.wildstar_dir)
-    assert str(cfg.wildstar_dir / "Addons" / "FightNotes") in uninstall.remove_user_files(cfg, False)
+    assert str(cfg.wildstar_dir / "Addons" / "Journey") in uninstall.remove_user_files(cfg, False)
     assert not list((cfg.wildstar_dir / "Addons").iterdir())
     assert (cfg.wildstar_dir / "AddonSaveData").is_dir()
 
@@ -65,7 +65,7 @@ def test_uninstall_finds_an_addon_whose_folder_was_never_saved(tmp_path, unit):
     (folder / "AddonSaveData").mkdir(parents=True)
     wildstar.install_addon(folder)
     assert cfg.wildstar_dir is None
-    assert str(folder / "Addons" / "FightNotes") in uninstall.remove_user_files(cfg, False)
+    assert str(folder / "Addons" / "Journey") in uninstall.remove_user_files(cfg, False)
 
 
 def test_uninstall_deletes_only_the_apps_own_recording_folders(tmp_path, unit):

@@ -581,7 +581,7 @@ check = {_toml(bool(data["updates"]["check"]))}
 enabled = {_toml(bool(data["wow"]["enabled"]))}
 
 [wildstar]
-# Record WildStar, with a clip of each fight and dungeon, cut when it closes. Needs the Fight Notes
+# Record WildStar, with a clip of each fight and dungeon, cut when it closes. Needs the Journey
 # add-on: `{APP_NAME} install-addon --wildstar`
 enabled = {_toml(bool(w["enabled"]))}
 # WildStar's data folder, in its Wine prefix: ".../AppData/Roaming/NCSOFT/WildStar"

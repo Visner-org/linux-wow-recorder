@@ -190,7 +190,7 @@ With WoW off, `cover_chat` and `after_clips` count as on.
 | `$XDG_RUNTIME_DIR/linux-wow-recorder/status.json` | what the service is doing ([below](#service-status-statusjson)) |
 | `$XDG_RUNTIME_DIR/linux-wow-recorder/control.json` | a pause (`pause` or the tray), a cut (`cut-now` or the tray), a switch to the monitor or another pick (tray or clips window), for one session |
 | `<WoW>/_retail_/Interface/AddOns/LinuxWoWRecorder/` | the WoW addon (`install-addon` or Settings); updated by the service when the app has a newer one, removed by uninstall |
-| `<WildStar data folder>/Addons/FightNotes/` | WildStar's add-on (`install-addon --wildstar` or Settings); updated and removed the same way |
+| `<WildStar data folder>/Addons/Journey/` | WildStar's add-on (`install-addon --wildstar` or Settings); updated and removed the same way |
 | `<output>/sessions/` | the recording being made, and recordings not cut yet (`2026-10-08_19-03-12.mkv`) |
 | `<output>/processed/` | full recordings already cut, each with its details (`.json`) and, once the clip browser has shown it, a picture (`.jpg`) |
 | `<output>/clips/` | the clips (`.mp4`), their details (`.json`) and pictures (`.jpg`) |

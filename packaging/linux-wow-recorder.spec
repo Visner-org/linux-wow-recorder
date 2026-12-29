@@ -67,6 +67,12 @@ if [ "$1" -eq 0 ]; then
 fi
 
 %changelog
+* Tue Dec 29 2026 Linux WoW Recorder - 2.0.5-1
+- WildStar: the add-on is now Journey (it was Fight Notes); the old one is swapped out by itself
+
+* Mon Dec 28 2026 Linux WoW Recorder - 2.0.4-1
+- WildStar: dying in a dungeon no longer splits its clip
+
 * Mon Dec 28 2026 Linux WoW Recorder - 2.0.3-1
 - WildStar: a multi-kill is three or more, and eggs and the like don't count
 - WildStar: in a dungeon, only bosses and your deaths get their own clip (with "Only bosses, deaths and multi-kills")

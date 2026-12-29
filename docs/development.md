@@ -357,15 +357,16 @@ first when both start at once, and a session keeps its game. Everything that dif
 
 - **Its recordings are marked** (`clips.mark_wildstar`: `"game": "WildStar"` in the recording's
   `.json`), so they're told apart after a restart too.
-- **No combat log.** The add-on `addon/FightNotes` notes fights, foes, kills and deaths, as
-  `time;kind;text` lines. WildStar writes them to `AddonSaveData/<account>/FightNotes_0_Acct.xml` at
+- **No combat log.** The add-on `addon/Journey` notes fights, foes, kills and deaths, as
+  `time;kind;text` lines. WildStar writes them to `AddonSaveData/<account>/Journey_0_Acct.xml` at
   logout or `/reloadui`, so `_process_all` leaves its recordings until the game has closed, and
   `cut-now` is refused.
 - **Clips** are `Run`s with moments, like the WoW addon's (`wildstar.find_runs`), so the clips window
   needs nothing special. `ClipInfo.game` tells them apart.
 - **Dungeons** (`find_dungeons`) are one more clip each, `Run.kind` `"dungeon"`. A stay starts at "match
   entered", or at a loading screen into a place in `KNOWN`, and ends at "match exited" or the next
-  loading screen. All of it is a guess until someone records one. The fights are cut apart from it, and
+  loading screen. One that leads back into the same place within a minute doesn't end it: the game shows
+  one after a death (seen in Protogames Academy, 2026-12-28; no "match entered" there either). The fights are cut apart from it, and
   an error in it is only logged.
 - **Names:** only mobs' names get into a clip's name, since that goes in messages (`_units`); the add-on
   writes "a player" for anyone else (since 0.2.3). Messages leave out the zone, as a housing plot's
@@ -378,7 +379,7 @@ first when both start at once, and a session keeps its game. Everything that dif
 
 `wildstar.addon_status` compares versions as numbers and never replaces a newer add-on, or another
 author's of the same name (`CLASH`). Bump
-`Version` in its `toc.xml` (and in the .lua) with any change. `tests/fixtures/fight_notes.lua` runs it
+`Version` in its `toc.xml` (and in the .lua) with any change. `tests/fixtures/journey.lua` runs it
 against a pretend game (needs luajit or lua).
 
 ## The code

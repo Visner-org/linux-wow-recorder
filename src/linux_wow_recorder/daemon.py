@@ -50,7 +50,7 @@ LOG_CHECK_AFTER = 600
 LOG_RECHECK_INTERVAL = 60
 NO_LOG_PROBLEM = "No combat log is being written. Is combat logging on?"
 # The same for WildStar, whose clips are cut by the add-on's notes.
-NO_ADDON_PROBLEM = "No clips from WildStar: its Fight Notes add-on isn't installed (Settings)."
+NO_ADDON_PROBLEM = "No clips from WildStar: its Journey add-on isn't installed (Settings)."
 # While "Cut the clips so far" waits for a key or boss pull to end, the combat log is read
 # this often.
 CUT_CHECK_INTERVAL = 30
@@ -819,10 +819,10 @@ class Daemon:
             return
         if not s.log_missing:
             s.log_missing = True
-            log.warning("WildStar's Fight Notes add-on isn't installed, or its folder in Settings "
+            log.warning("WildStar's Journey add-on isn't installed, or its folder in Settings "
                         "is wrong; this session can't be clipped without it.")
             self.status.update(problem=NO_ADDON_PROBLEM)
-            self.notifier.send("combat_log_off", "⚠️ **WildStar is running without the Fight Notes "
+            self.notifier.send("combat_log_off", "⚠️ **WildStar is running without the Journey "
                                "add-on**, so this session can't be clipped.")
 
     def check_pause(self) -> bool:
