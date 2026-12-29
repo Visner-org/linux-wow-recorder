@@ -629,7 +629,7 @@ def _process_wildstar(cfg: Config, src: Path, rec_start: float, rec_end: float,
                       stop: threading.Event | None,
                       on_cut: Callable[[list[Path]], None]) -> SessionResult:
     """process_recording for a WildStar recording: a clip per fight in the add-on's notes, and one
-    per dungeon. Every fight gets its own whether or not it's in a dungeon, as which stretch was
+    per dungeon. With every fight wanted, those in a dungeon get their own too, as which stretch was
     one is a guess. With both games, the after_clips command (on_cut) gets these clips only if
     that's turned on."""
     result = SessionResult(src, game=wildstar.NAME)
@@ -652,14 +652,14 @@ def _process_wildstar(cfg: Config, src: Path, rec_start: float, rec_end: float,
         result.detail = (f"No Fight Notes cover `{src.name}`. Is the add-on on in WildStar? "
                          f"{_kept_for(cfg)}")
         return result
-    fights = [r for r in wildstar.find_runs(notes, rec_start, rec_end, cfg.wildstar_fights)
-              if clip_window(cfg, rec_start, rec_end, r)]
     try:
         dungeons = [r for r in wildstar.find_dungeons(notes, rec_start, rec_end)
                     if clip_window(cfg, rec_start, rec_end, r)]
     except Exception:   # the fights are cut whatever is odd about the dungeons
         log.exception("Couldn't look for WildStar dungeons")
         dungeons = []
+    fights = [r for r in wildstar.find_runs(notes, rec_start, rec_end, cfg.wildstar_fights, dungeons)
+              if clip_window(cfg, rec_start, rec_end, r)]
     runs = fights + dungeons
     log.info(f"{src.name}: {len(fights)} WildStar fight clip(s) and {len(dungeons)} dungeon(s).")
     before = read_sidecar(src)

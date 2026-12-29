@@ -34,6 +34,8 @@ AUTHORS = ("Visner-org", "Visner")   # ours; the second is on copies from before
 INSTALLED_IN = STATE_DIR / "wildstar-addon.json"
 # What another player is called in the notes, and in clips.
 A_PLAYER = "a player"
+# ... and what's killed without having been in combat: eggs, crates and the like.
+SOMETHING = "something"
 # Video kept either side of a fight, in seconds. Fights whose clips would overlap share one.
 PAD = 5
 # A foe can enter combat a moment before the player does.
@@ -60,6 +62,7 @@ SHORTEST = 60                      # a shorter stay is no dungeon
 TOUGH_HEALTH, TOUGH_RANK = 3, 4
 # Outside dungeons, a foe of this rank counts as a boss (the game's ranks: 4 Superior, 5 Prime).
 BOSS_RANK = 4
+MULTI_KILL = 3   # this many kills in one fight are one
 
 Note = tuple[float, str, str]   # time, kind, text
 
@@ -263,7 +266,8 @@ class Fight:
 
     @property
     def stands_out(self) -> bool:
-        return self.boss or bool(self.deaths) or len(self.kills) > 1
+        return (self.boss or bool(self.deaths)
+                or sum(name != SOMETHING for _, name in self.kills) >= MULTI_KILL)
 
 
 _FOE = re.compile(r"(.*) id \S+ type (.*?) rank ")
@@ -323,7 +327,7 @@ def find_fights(notes: Iterable[Note]) -> list[Fight]:
                 now.kills.append((t, name))
                 now.boss = now.boss or ranks.get(name, 0) >= BOSS_RANK
             elif killer in own and name not in own:
-                now.kills.append((t, A_PLAYER if name in players else "something"))
+                now.kills.append((t, A_PLAYER if name in players else SOMETHING))
         elif kind == "death" and now and text.endswith(" (me)"):
             now.deaths.append((t, text.removesuffix(" (me)")))
         elif kind == "zone":
@@ -335,19 +339,31 @@ def find_fights(notes: Iterable[Note]) -> list[Fight]:
 
 
 def find_runs(notes: Iterable[Note], rec_start: float, rec_end: float,
-              which: str = FIGHTS_ALL) -> list[Run]:
+              which: str = FIGHTS_ALL, dungeons: Iterable[Run] = ()) -> list[Run]:
     """A Run (a moment clip) per fight in the recording, or per few that are close together.
-    which: FIGHTS_ALL, or FIGHTS_BEST for only those that stand out."""
+    which: FIGHTS_ALL, or FIGHTS_BEST for only those that stand out. In one of the
+    dungeons (find_dungeons), whose clip has every fight, that's only its tough foes and deaths."""
+    dungeons = list(dungeons)
+
+    def wanted(f: Fight) -> bool:
+        if which == FIGHTS_ALL:
+            return True
+        inside = [d for d in dungeons if d.start <= f.start <= d.end]
+        if not inside:
+            return f.stands_out
+        return f.boss or bool(f.deaths) or any(
+            f.start - FOE_LEAD <= e.start <= f.end for d in inside for e in d.encounters)
     found: list[Moment] = []
     for f in find_fights(notes):
-        if f.end < rec_start or f.start > rec_end or which != FIGHTS_ALL and not f.stands_out:
+        if f.end < rec_start or f.start > rec_end or not wanted(f):
             continue
         moments = [Moment("kill", t, f"Killed {name}", f.zone, f.start, end=f.end)
-                   for t, name in f.kills]
+                   for t, name in f.kills
+                   if name != SOMETHING or all(n == SOMETHING for _, n in f.kills)]
         moments += [Moment(MOMENT_DEATH, t, "Death", f.zone, f.start, who, f.end)
                     for t, who in f.deaths]
         if not moments:
-            foe = f.foes[0] if f.foes else "something"
+            foe = f.foes[0] if f.foes else SOMETHING
             moments = [Moment("fight", f.end, f"Fought {foe}", f.zone, f.start)]
         found += moments
     runs = group_moments(found, PAD)
@@ -357,7 +373,7 @@ def find_runs(notes: Iterable[Note], rec_start: float, rec_end: float,
 
 
 # ── Dungeons ──
-# Nobody has recorded one yet, so what tells one is a guess: "match entered", or the name of a known
+# One was recorded for real so far (an expedition, 2026-12-28), so what tells one is a guess: "match entered", or the name of a known
 # place right after a loading screen. The fights in it have their own clips either way.
 
 def _plain(name: str) -> str:

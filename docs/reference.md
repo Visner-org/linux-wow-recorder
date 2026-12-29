@@ -159,7 +159,7 @@ With WoW off, `cover_chat` and `after_clips` count as on.
 |---|---|---|
 | `enabled` | `false` | record WildStar |
 | `data_dir` | `""` | its data folder, in its Wine prefix: `.../AppData/Roaming/NCSOFT/WildStar`. The add-on goes in its `Addons/`, and what that noted is read from its `AddonSaveData/` |
-| `fights` | `"all"` | which fights get a clip: `"all"`, or `"best"` for only those with a boss killed (rank 4 or higher), your death, or two or more kills |
+| `fights` | `"all"` | which fights get a clip: `"all"`, or `"best"` for only those with a boss killed (rank 4 or higher), your death, or three or more kills; in a dungeon only its toughest foes and your deaths |
 | `cover_chat` | `true` | the chat cover (`[recorder]` `cover`, with the same boxes) goes for WildStar too |
 | `after_clips` | `false` | the `after_clips` command gets WildStar's clips too |
 

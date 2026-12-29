@@ -110,12 +110,15 @@ def test_only_the_fights_that_stand_out():
         "1000000112;" + foe.format("Queen", 4), "1000000112;start;fight 2",         # a boss
         "1000000113;" + foe.format("Queen", "?"),
         "1000000120;kill;Queen by Me", "1000000120;end;fight 2",
-        "1000000200;start;fight 3", "1000000205;kill;Boar by Me",                   # two at once
-        "1000000206;kill;Boar by Me", "1000000207;end;fight 3",
+        "1000000200;start;fight 3", "1000000205;kill;Boar by Me",                   # three at once
+        "1000000206;kill;Boar by Me", "1000000206;kill;Boar by Me", "1000000207;end;fight 3",
         "1000000300;start;fight 4", "1000000305;death;Me (me)", "1000000306;end;fight 4",
         "1000000400;" + foe.format("Queen", 4), "1000000400;start;fight 5",         # it got away
-        "1000000410;end;fight 5")
-    assert len(wildstar.find_runs(found, 0, 2e9)) == 4
+        "1000000410;end;fight 5",
+        "1000000500;start;fight 6", "1000000501;kill;Boar by Me",                   # two, and eggs
+        "1000000502;kill;Big Egg by Me", "1000000503;kill;Boar by Me", "1000000504;end;fight 6")
+    everything = wildstar.find_runs(found, 0, 2e9)
+    assert len(everything) == 5 and everything[-1].name == "Killed Boar"   # the egg isn't named
     runs = wildstar.find_runs(found, 0, 2e9, "best")
     assert [r.start for r in runs] == [1000000112, 1000000200, 1000000300]
     assert [r.name for r in runs][0] == "Killed Queen" and runs[2].deaths
@@ -649,6 +652,18 @@ def test_a_dungeon_is_one_run_with_its_tough_foes_and_deaths():
     assert len(wildstar.find_runs(notes(*DUNGEON), 0, 2e9)) == 3
 
 
+def test_in_a_dungeon_only_bosses_and_deaths_stand_out():
+    raider = "1000000140;foe;Raider id {} type NonPlayer rank 1 level 20 health 1000"
+    pack = [raider.format(6), raider.format(7), "1000000140;start;fight 8", *["1000000145;kill;Raider by Me"] * 4, "1000000146;end;fight 8"]
+    brute = ["1000000280;foe;Brute id 5 type NonPlayer rank 3 level 20 health 3500",   # no boss by its rank
+             "1000000281;start;fight 9", "1000000290;end;fight 9"]
+    found = notes(*DUNGEON[:10], *pack, *DUNGEON[10:16], *brute, *DUNGEON[16:])
+    dungeons = wildstar.find_dungeons(found, 0, 2e9)
+    assert [r.start for r in wildstar.find_runs(found, 0, 2e9, "best")] == [1000000140, 1000000200]
+    assert [r.start for r in wildstar.find_runs(found, 0, 2e9, "best", dungeons)] == [1000000200, 1000000281]
+    assert len(wildstar.find_runs(found, 0, 2e9, "all", dungeons)) == 4   # fights 1 and 8 share one
+
+
 @pytest.mark.parametrize("change, found", [
     (lambda l: ";match;" not in l, [("Stormtalon's Lair", "Dungeon")]),         # told by its name
     (lambda l: "Stormtalon's" not in l, [("Dungeon or match", "Best guess")]),  # ... or the match
@@ -658,6 +673,23 @@ def test_a_dungeon_is_one_run_with_its_tough_foes_and_deaths():
 def test_what_tells_a_dungeon(change, found):
     runs = wildstar.find_dungeons(notes(*filter(change, DUNGEON)), 0, 2e9)
     assert [(r.name, r.label) for r in runs] == found
+
+
+def test_a_boss_that_vanished_isnt_called_not_killed():
+    """The game doesn't always tell of a kill. A death in the fight says who won."""
+    model = pytest.importorskip("linux_wow_recorder.gui.model")
+    boss = {"name": "Alpha", "start": 10.0, "end": 30.0, "killed": False}
+    clip = {"kind": "dungeon", "game": "WildStar", "encounters": [boss], "deaths": []}
+
+    def ends(d):
+        return ([(m.kind, m.text) for m in model.markers(d) if m.at == 30],
+                [(s.kind, s.end) for s in model.boss_spans(d, 100)])
+    assert ends(clip) == ([("pull", "Alpha fight over")], [("pull", 30.0)])
+    [row] = model.event_rows(clip)
+    assert row.detail == "fought for 0:20" and row.children[-1].text == "Fight over"
+    lost = {**clip, "deaths": [{"name": "You", "at": 31.0}]}
+    assert ends(lost) == ([("wipe", "Alpha not killed")], [("wipe", 30.0)])
+    assert model.markers({**clip, "encounters": [{**boss, "killed": True}]})[-1].text == "Alpha killed"
 
 
 def test_reloading_the_ui_in_a_dungeon_doesnt_split_it():

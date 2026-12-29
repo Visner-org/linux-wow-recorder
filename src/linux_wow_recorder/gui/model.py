@@ -562,6 +562,18 @@ def _lost(details: dict) -> tuple[str, str, str]:
     return "wipe", "wipe after ", "Wipe"
 
 
+def _ending(details: dict, e: dict) -> tuple[str, tuple[str, str, str]]:
+    """How a boss pull ended: "kill", "wipe" or "pull" (not known), and _lost's words for it. WildStar
+    now and then doesn't tell the add-on of a kill, so only a death says that a boss there won."""
+    end = e.get("end")
+    if end is None or e.get("killed"):
+        return "pull" if end is None else "kill", _lost(details)
+    lost = _lost(details)
+    if lost[0] == "wipe" or any(e["start"] <= d["at"] <= end + 2 for d in details.get("deaths", [])):
+        return "wipe", lost
+    return "pull", ("fight over", lost[1], "Fight over")
+
+
 def markers(details: dict) -> list[Marker]:
     """Everything worth jumping to in a clip, in time order."""
     found = []
@@ -578,8 +590,8 @@ def markers(details: dict) -> list[Marker]:
     for e in details.get("encounters", []):
         if e.get("end") is not None:
             found.append(Marker(e["start"], "pull", f"{e['name']} pulled"))
-            found.append(Marker(e["end"], "kill" if e.get("killed") else "wipe",
-                                f"{e['name']} {'killed' if e.get('killed') else _lost(details)[0]}"))
+            kind, lost = _ending(details, e)
+            found.append(Marker(e["end"], kind, f"{e['name']} {'killed' if kind == 'kill' else lost[0]}"))
         else:
             found.append(Marker(e["start"], "pull", f"{e['name']} pulled"))
     for d in details.get("deaths", []):
@@ -616,9 +628,9 @@ def boss_spans(details: dict, length: float) -> list[Span]:
     spans = []
     for e in details.get("encounters", []):
         end = e.get("end")
-        kind = "pull" if end is None else "kill" if e.get("killed") else "wipe"
+        kind, lost = _ending(details, e)
         spans.append(Span(e["start"], end if end is not None else length, kind,
-                          f"{e['name']}: {'killed' if kind == 'kill' else _lost(details)[0] if kind == 'wipe' else 'pulled'}"))
+                          f"{e['name']}: {'killed' if kind == 'kill' else 'pulled' if end is None else lost[0]}"))
     return spans
 
 
@@ -903,11 +915,11 @@ def event_rows(details: dict, best: dict | None = None) -> list[EventRow]:
     mine, theirs = boss_times(details), boss_times(best or {})
     for e in details.get("encounters", []):
         end = e.get("end")
-        kind = "pull" if end is None else "kill" if e.get("killed") else "wipe"
+        kind, lost = _ending(details, e)
         inside = [r for r in loose if e["start"] <= r.at <= (end if end is not None else float("inf"))]
         loose = [r for r in loose if r not in inside]
         deaths = sum(r.kind == "death" for r in inside)
-        detail = ("killed in " if kind == "kill" else _lost(details)[1] if kind == "wipe" else "") \
+        detail = ("killed in " if kind == "kill" else "" if end is None else lost[1]) \
             + (mmss(end - e["start"]) if end is not None else "pulled")
         if kind == "kill" and e.get("forces") is not None:
             detail += f" · {e['forces']:.2f}% forces"
@@ -917,7 +929,7 @@ def event_rows(details: dict, best: dict | None = None) -> list[EventRow]:
             detail += f" · at {mmss(mine[e['name']])}, {split_text(mine[e['name']] - theirs[e['name']])}"
         children = sorted(inside, key=lambda r: r.at)
         if end is not None:
-            children.append(EventRow(end, kind, "Killed" if kind == "kill" else _lost(details)[2]))
+            children.append(EventRow(end, kind, "Killed" if kind == "kill" else lost[2]))
         rows.append(EventRow(e["start"], kind, e["name"], detail, children))
     rows += loose
     return sorted(rows, key=lambda r: r.at)
@@ -1087,7 +1099,7 @@ def youtube_chapters(details: dict) -> list[tuple[float, str]]:
     pulls: dict[str, int] = {}
     for e in sorted(details.get("encounters", []), key=lambda e: e["start"]):
         pulls[e["name"]] = pulls.get(e["name"], 0) + 1
-        result = "" if e.get("end") is None else " (kill)" if e.get("killed") else f" ({_lost(details)[0]})"
+        result = "" if e.get("end") is None else " (kill)" if e.get("killed") else f" ({_ending(details, e)[1][0]})"
         again = f" pull {pulls[e['name']]}" if pulls[e["name"]] > 1 else ""
         marks.append((e["start"], f"{e['name']}{again}{result}"))
     chapters = []

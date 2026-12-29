@@ -66,7 +66,7 @@ And in WoW:
 ### Nobara or Fedora (RPM)
 
 ```bash
-sudo dnf install ./linux-wow-recorder-2.0.2-1.fc44.noarch.rpm
+sudo dnf install ./linux-wow-recorder-2.0.3-1.fc44.noarch.rpm
 ```
 
 This brings in ffmpeg and Qt, and on Nobara gpu-screen-recorder. Open **Linux WoW Recorder**
@@ -107,7 +107,7 @@ For Ubuntu 25.10+ (26.04 tested) and Debian 13. Download the `.deb` from
 [Releases](https://github.com/Visner-org/linux-wow-recorder/releases), then:
 
 ```bash
-sudo apt install ./linux-wow-recorder_2.0.2-1_all.deb
+sudo apt install ./linux-wow-recorder_2.0.3-1_all.deb
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 flatpak install --user flathub com.dec05eba.gpu_screen_recorder
 ```
@@ -586,7 +586,8 @@ You get a clip of each fight: what you killed, or what you fought if it got away
 Fights close together share a clip. Only mobs are named, never other players.
 
 **Too many clips?** Settings > **Game and capture** > **Fight clips** > **Only bosses, deaths and
-multi-kills**. Bosses are the game's Superior and Prime foes; a multi-kill is two or more in one fight.
+multi-kills**. Bosses are the game's Superior and Prime foes; a multi-kill is three or more in one fight.
+In a dungeon only its toughest foes and your deaths get their own clip, as the dungeon's clip has the rest.
 
 **Set it up:** pick **WildStar** or **Both** where setup asks which game you play, or at the top of
 Settings > **Game and capture**.
@@ -603,7 +604,7 @@ Without the desktop app, `linux-wow-recorder setup` does the same.
 play both games, two buttons above them switch between WoW and WildStar.
 
 **Dungeons:** one clip of the whole run, with your deaths and the toughest foes marked. Adventures,
-expeditions, raids and battlegrounds get one too. Nobody has recorded one yet, so which part was the
+expeditions, raids and battlegrounds get one too. So far one was recorded for real, an expedition. Which part was the
 dungeon is worked out from what the game tells the add-on: a place the app doesn't know is marked
 "Best guess". The fights in it have their own clips either way (those **Fight clips** allows).
 
