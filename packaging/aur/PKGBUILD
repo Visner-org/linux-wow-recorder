@@ -2,7 +2,7 @@
 # For the AUR. Builds from the GitHub release's source tarball. After changing pkgver:
 # updpkgsums && makepkg --printsrcinfo > .SRCINFO
 pkgname=linux-wow-recorder
-pkgver=2.0.3
+pkgver=2.0.5
 pkgrel=1
 pkgdesc="Records World of Warcraft and WildStar and cuts a clip per dungeon run, boss pull or fight"
 arch=('any')
@@ -14,7 +14,7 @@ optdepends=("xorg-xprop: opens the screen-share dialog once WoW's window is up"
 makedepends=('python-build' 'python-installer' 'python-hatchling')
 checkdepends=('python-pytest')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/$pkgver.tar.gz")
-sha256sums=('d0eec6596f3db619a1c86e1f7f0d1f7e087619d8350a6e03040b05e8a91f4a7e')
+sha256sums=('9f68b7d1cba70819b375d8b4c395d18c93d4673792d6365e1b1bd3cbae908d61')
 
 build() {
   cd "$pkgname-$pkgver"

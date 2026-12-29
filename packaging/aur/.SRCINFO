@@ -1,6 +1,6 @@
 pkgbase = linux-wow-recorder
 	pkgdesc = Records World of Warcraft and WildStar and cuts a clip per dungeon run, boss pull or fight
-	pkgver = 2.0.3
+	pkgver = 2.0.5
 	pkgrel = 1
 	url = https://github.com/Visner-org/linux-wow-recorder
 	arch = any
@@ -19,7 +19,7 @@ pkgbase = linux-wow-recorder
 	depends = hicolor-icon-theme
 	optdepends = xorg-xprop: opens the screen-share dialog once WoW's window is up
 	optdepends = gcc: covers the chat while recording
-	source = linux-wow-recorder-2.0.3.tar.gz::https://github.com/Visner-org/linux-wow-recorder/archive/refs/tags/2.0.3.tar.gz
-	sha256sums = d0eec6596f3db619a1c86e1f7f0d1f7e087619d8350a6e03040b05e8a91f4a7e
+	source = linux-wow-recorder-2.0.5.tar.gz::https://github.com/Visner-org/linux-wow-recorder/archive/refs/tags/2.0.5.tar.gz
+	sha256sums = 9f68b7d1cba70819b375d8b4c395d18c93d4673792d6365e1b1bd3cbae908d61
 
 pkgname = linux-wow-recorder
